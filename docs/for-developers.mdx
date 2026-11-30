@@ -47,7 +47,7 @@ MumbliApp/
 ├── Core/
 │   ├── HotkeyManager.swift          # Fn key detection (NSEvent + CGEvent tap)
 │   ├── AudioCaptureManager.swift     # Microphone (AVAudioEngine, 16kHz mono)
-│   ├── TextInjector.swift            # Cursor injection (Accessibility API)
+│   ├── TextInjector.swift            # Cursor injection via clipboard paste
 │   ├── PipelineTimer.swift           # Latency measurement
 │   ├── AppVersion.swift              # Real version & commit for Settings > About
 │   ├── RecordingManager.swift        # Save recordings (Opus, falling back to AAC/WAV)
@@ -77,7 +77,7 @@ MumbliApp/
 ### Key design decisions
 
 - **NSEvent + CGEvent tap for the Fn key** — AppKit has no hotkey API for Fn. `HotkeyManager` uses global/local NSEvent monitors plus a CGEvent tap (both run under the Accessibility permission) to detect it.
-- **Accessibility API for text injection** — `TextInjector` uses `AXUIElement` to write text at the cursor. Falls back to clipboard paste.
+- **Text injection** — `TextInjector` sends one Command‑V to the captured app. It restores the clipboard if it still holds Mumbli’s paste.
 - **No WebSocket** — The app calls STT and LLM APIs directly via `URLSession`. No backend server needed.
 - **Protocol-based services** — STT and polishing services conform to protocols, making engine switching trivial.
 

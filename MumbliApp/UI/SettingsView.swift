@@ -504,7 +504,7 @@ struct SettingsView: View {
                                     .buttonStyle(.plain)
                                     // Clicks only. Keyboard focus reaching this would
                                     // let a stray keypress replace the clipboard, and
-                                    // TextInjector's fallback path pastes from it.
+                                    // TextInjector pastes from it.
                                     .focusable(false)
                                     .help("Copy \(AppVersion.full)")
                                     .modifier(VersionChip())

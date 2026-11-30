@@ -62,22 +62,9 @@ After resetting TCC, launch the binary directly instead of via Finder/`open`:
 
 This can bypass a Launch Services TCC re-evaluation issue.
 
-## Text injection: AX vs clipboard
+## Text injection
 
-Mumbli uses a two-tier injection strategy:
-
-| Method | How it works | When it's used |
-|--------|-------------|----------------|
-| **Accessibility API** | Sets `kAXSelectedTextAttribute` on the focused element | Most GUI apps (VS Code, browsers, text editors) |
-| **Clipboard fallback** | Copies text to pasteboard + simulates Cmd+V | Terminal emulators, apps where AX writes silently fail |
-
-### Terminal apps (Terminal.app, CMuX, iTerm2, etc.)
-
-Terminal emulators expose `AXTextArea` elements where the AX API returns `.success` but the write is silently ignored (terminals read from stdin, not the accessibility layer). Mumbli detects this by:
-
-1. Checking `AXUIElementIsAttributeSettable(kAXSelectedTextAttribute)` at capture time
-2. If not settable, skipping AX and going straight to clipboard paste
-3. If settable, verifying the write by reading the value back
+Mumbli sends one Command‑V to the captured app. The app pastes into its focused field. Mumbli restores the previous clipboard contents after the receiving app has had time to read them, provided the clipboard still holds Mumbli’s paste.
 
 ## Diagnostics
 
@@ -89,6 +76,4 @@ Check the log at:
 Key log lines to look for:
 - `CGEvent tap created successfully` — permissions working
 - `CGEvent tap failed` — permissions not granted
-- `No focused element (error: -25211)` — TCC verification failed
-- `Skipping AX injection — selectedText not settable` — correct terminal behavior
-- `Set selected text returned success but verification failed` — AX false positive caught
+- `Posted Cmd+V` — Mumbli sent the paste shortcut to the target app

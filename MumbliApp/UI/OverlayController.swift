@@ -380,7 +380,9 @@ struct ErrorIndicatorView: View {
 
     /// Extract a short user-friendly label from the full error.
     private var shortLabel: String {
-        if message.contains("quota_exceeded") || message.contains("quota") {
+        if message.hasPrefix("Paste failed:") {
+            return "Paste failed"
+        } else if message.contains("quota_exceeded") || message.contains("quota") {
             return "Quota exceeded"
         } else if message.contains("401") || message.contains("Unauthorized") {
             return "Auth error"
