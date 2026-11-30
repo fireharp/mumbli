@@ -11,7 +11,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private let hotkeyManager = HotkeyManager()
     private let audioCaptureManager = AudioCaptureManager()
     private let textInjector = TextInjector()
-    private var currentMode: ActivationMode?
+    private struct CaptureAttempt {
+        let id = UUID()
+        let mode: ActivationMode
+        let preview: Bool
+        var hasAudio = false
+    }
+    private var captureAttempt: CaptureAttempt?
+    private var latestCaptureID: UUID?
 
     // Services (direct API)
     private let sttService = ElevenLabsSTTService()
@@ -19,9 +26,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private let deepgramSTTService = DeepgramSTTService()
     private let polishingService = OpenAIPolishingService()
     private let groqPolishingService = GroqPolishingService()
-
-    // Audio accumulation buffer
-    private var audioBuffer = Data()
 
     // UI
     private let historyManager = HistoryManager()
@@ -204,28 +208,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupOverlayPreviewHotkeys() {
         hotkeyManager.onHoldStart = { [weak self] in
-            guard let self = self else { return }
-            NSLog("[Preview] Hold start — showing overlay with audio")
-            try? self.audioCaptureManager.startCapture()
-            self.overlayController.show(audioCaptureManager: self.audioCaptureManager)
+            self?.startDictation(mode: .hold, preview: true)
         }
         hotkeyManager.onHoldStop = { [weak self] in
-            guard let self = self else { return }
-            NSLog("[Preview] Hold stop — dismissing overlay")
-            self.audioCaptureManager.stopCapture()
-            self.overlayController.dismiss(afterDelay: 0.3)
+            self?.stopDictation()
         }
         hotkeyManager.onHandsFreeToggle = { [weak self] in
-            guard let self = self else { return }
-            NSLog("[Preview] Hands-free toggle — showing overlay with audio")
-            try? self.audioCaptureManager.startCapture()
-            self.overlayController.show(audioCaptureManager: self.audioCaptureManager)
+            self?.startDictation(mode: .handsFree, preview: true)
         }
         hotkeyManager.onHandsFreeStop = { [weak self] in
-            guard let self = self else { return }
-            NSLog("[Preview] Hands-free stop — dismissing overlay")
-            self.audioCaptureManager.stopCapture()
-            self.overlayController.dismiss(afterDelay: 0.3)
+            self?.stopDictation()
         }
     }
 
@@ -314,7 +306,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             checkGlobeKeySetting()
         }
         setupHotkeyManager()
-        setupAudioCallbacks()
         setupRetryObserver()
         log.log("[AppDelegate] startApp() completed — hotkey manager running")
     }
@@ -421,14 +412,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         hotkeyManager.start()
-    }
-
-    // MARK: - Audio Callbacks
-
-    private func setupAudioCallbacks() {
-        audioCaptureManager.onAudioChunk = { [weak self] data in
-            self?.audioBuffer.append(data)
-        }
     }
 
     // MARK: - Retry Failed Dictation
@@ -545,47 +528,96 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return try await sttService.transcribe(audioData: audioData)
     }
 
-    private func startDictation(mode: ActivationMode) {
-        currentMode = mode
-        audioBuffer = Data()
+    private func startDictation(mode: ActivationMode, preview: Bool = false) {
+        guard captureAttempt == nil else { return }
+        let attempt = CaptureAttempt(mode: mode, preview: preview)
+        captureAttempt = attempt
+        latestCaptureID = attempt.id
+        overlayController.dismiss()
 
         log.log("[Dictation] startDictation mode=\(mode)")
+        audioCaptureManager.startCapture(onFirstAudio: { [weak self] in
+            guard let self, self.captureAttempt?.id == attempt.id else { return }
+            self.captureAttempt?.hasAudio = true
+            self.log.log("[Dictation] Started capturing audio")
+            self.overlayController.show(audioCaptureManager: self.audioCaptureManager, mode: mode)
+            if !preview {
+                NotificationCenter.default.post(name: .mumbliDictationStarted, object: nil)
+            }
+        }, onFailure: { [weak self] error in
+            self?.captureFailed(id: attempt.id, message: error.localizedDescription)
+        })
 
-        overlayController.show(audioCaptureManager: audioCaptureManager, mode: mode)
-        NotificationCenter.default.post(name: .mumbliDictationStarted, object: nil)
-
-        do {
-            try audioCaptureManager.startCapture()
-            log.log("[Dictation] Started capturing audio")
-        } catch {
-            log.log("[Dictation] Failed to start capture: \(error)")
-            NotificationCenter.default.post(
-                name: .mumbliDictationError,
-                object: nil,
-                userInfo: ["error": error.localizedDescription]
-            )
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.captureAttempt?.id == attempt.id,
+                  self.captureAttempt?.hasAudio == false else { return }
+            self.captureFailed(id: attempt.id, message: "Microphone did not deliver audio within two seconds.")
         }
     }
 
-    private func stopDictation() {
+    private func captureFailed(id: UUID, message: String) {
+        guard let attempt = captureAttempt, attempt.id == id else { return }
+        if attempt.mode == .handsFree {
+            hotkeyManager.resetState()
+        }
+        stopDictation(failure: message)
+        reportCaptureFailure(message, attempt: attempt)
+    }
+
+    private func reportCaptureFailure(_ message: String, attempt: CaptureAttempt) {
+        log.log("[Dictation] Capture failed: \(message)")
+        if !attempt.preview {
+            NotificationCenter.default.post(name: .mumbliDictationError, object: nil, userInfo: ["error": message])
+        }
+        if latestCaptureID == attempt.id {
+            let label = attempt.hasAudio ? "Recording interrupted" : "Microphone unavailable"
+            overlayController.showError(message: message, label: label, recordingSaved: false)
+        }
+    }
+
+    private func stopDictation(failure: String? = nil) {
+        guard let attempt = captureAttempt else { return }
+        captureAttempt = nil
+
+        // Stop accepting microphone buffers before querying the focused app.
+        // The completion runs on main after this method has captured the target.
+        var capturedTarget: TextInjector.CapturedTarget?
+        audioCaptureManager.stopCapture { [weak self] audio, captureError in
+            guard let self else { return }
+            if let message = failure ?? captureError?.localizedDescription {
+                if failure == nil { self.reportCaptureFailure(message, attempt: attempt) }
+                guard !attempt.preview, !audio.isEmpty, !self.isSilence(audio) else { return }
+                let url = RecordingManager.shared.saveRecording(pcmData: audio)
+                guard FileManager.default.fileExists(atPath: url.path) else { return }
+                self.historyManager.addFailedEntry(recordingFilename: url.lastPathComponent)
+                if self.latestCaptureID == attempt.id {
+                    self.overlayController.showError(message: message, label: "Recording interrupted", recordingSaved: true)
+                }
+                return
+            }
+            if attempt.preview {
+                if self.latestCaptureID == attempt.id { self.overlayController.dismiss(afterDelay: 0.3) }
+                return
+            }
+            self.processDictation(audio, attempt: attempt, target: capturedTarget)
+        }
         log.log("[Dictation] stopDictation called")
-        audioCaptureManager.stopCapture()
-        NotificationCenter.default.post(name: .mumbliDictationStopped, object: nil)
+        if !attempt.preview && failure == nil {
+            capturedTarget = TextInjector.captureFocusedTarget()
+        }
+        if attempt.hasAudio, !attempt.preview {
+            NotificationCenter.default.post(name: .mumbliDictationStopped, object: nil)
+        }
+    }
 
-        let capturedAudio = audioBuffer
-        audioBuffer = Data()
-        let capturedMode = currentMode
-        currentMode = nil
-
+    private func processDictation(_ capturedAudio: Data, attempt: CaptureAttempt, target capturedTarget: TextInjector.CapturedTarget?) {
         guard !capturedAudio.isEmpty else {
             log.log("[Dictation] No audio captured")
-            overlayController.dismiss(afterDelay: 0.3)
+            if latestCaptureID == attempt.id {
+                overlayController.showError(message: "No microphone audio was captured.", label: "No microphone audio", recordingSaved: false)
+            }
             return
         }
-
-        // Capture the focused element and frontmost app BEFORE async processing,
-        // since focus will likely shift during transcription + polishing (~1s).
-        let capturedTarget = TextInjector.captureFocusedTarget()
         log.log("[Dictation] Captured target before async: \(capturedTarget?.description ?? "nil")")
 
         // Log current frontmost app at capture time
@@ -593,7 +625,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         log.log("[Dictation] Frontmost app at capture: \(frontApp?.bundleIdentifier ?? "nil") pid=\(frontApp?.processIdentifier ?? -1)")
 
         // Switch overlay to processing state (keeps it visible during transcription + polishing)
-        overlayController.showProcessing()
+        if latestCaptureID == attempt.id {
+            if !attempt.hasAudio { overlayController.show(mode: attempt.mode) }
+            overlayController.showProcessing()
+        }
 
         // Always save recording (needed for retry on failure; useful for benchmarking)
         let savedURL = RecordingManager.shared.saveRecording(pcmData: capturedAudio)
@@ -612,7 +647,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             if !UserDefaults.standard.bool(forKey: "debugSaveRecordings") {
                 RecordingManager.shared.deleteRecording(named: recordingFilename)
             }
-            overlayController.dismiss(afterDelay: 0.3)
+            if latestCaptureID == attempt.id {
+                overlayController.showError(message: "No voice was captured.", label: "No voice captured", recordingSaved: false)
+            }
             return
         }
 
@@ -632,7 +669,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     if !UserDefaults.standard.bool(forKey: "debugSaveRecordings") {
                         RecordingManager.shared.deleteRecording(named: recordingFilename)
                     }
-                    overlayController.dismiss(afterDelay: 0.3)
+                    if latestCaptureID == attempt.id { overlayController.dismiss(afterDelay: 0.3) }
                     return
                 }
 
@@ -761,7 +798,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 // Link the signed receipt back to this entry once signing completes.
                 ProofOfUseFacade.shared.recordDictation(.init(
                     engine: engine.sttProviderLabel,
-                    mode: capturedMode?.proofLabel ?? "hold",
+                    mode: attempt.mode.proofLabel,
                     audioDurationSec: audioDurationSec,
                     polished: polishingEnabled && !polishFailed
                 ), onRecorded: { [weak historyManager] commitment in
@@ -789,8 +826,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 log.log("[METRICS] {\"error\":\"\(error.localizedDescription)\",\"total_ms\":\(String(format: "%.1f", timer.totalElapsed()))}")
 
                 // Save a failed entry so the user can retry from history
-                historyManager.addFailedEntry(recordingFilename: recordingFilename)
-                log.log("[Dictation] Saved failed entry for: \(recordingFilename)")
+                let recordingSaved = FileManager.default.fileExists(atPath: savedURL.path)
+                if recordingSaved {
+                    historyManager.addFailedEntry(recordingFilename: recordingFilename)
+                    log.log("[Dictation] Saved failed entry for: \(recordingFilename)")
+                }
 
                 NotificationCenter.default.post(
                     name: .mumbliDictationError,
@@ -799,12 +839,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 )
 
                 // Show error on overlay (auto-dismisses after 2.5s)
-                overlayController.showError(message: error.localizedDescription)
+                if latestCaptureID == attempt.id {
+                    overlayController.showError(message: error.localizedDescription, recordingSaved: recordingSaved)
+                }
                 return
             }
 
             // Dismiss overlay after successful processing
-            overlayController.dismiss(afterDelay: 0.3)
+            if latestCaptureID == attempt.id { overlayController.dismiss(afterDelay: 0.3) }
         }
     }
 

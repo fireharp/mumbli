@@ -70,7 +70,8 @@ final class RecordingManager {
     /// or WAV per `encodeTier`). Returns the file URL.
     @discardableResult
     func saveRecording(pcmData: Data, sampleRate: Int = 16000, channels: Int = 1, bitsPerSample: Int = 16) -> URL {
-        let timestamp = Self.timestampFormatter.string(from: Date())
+        let formattedDate = Self.timestampFormatter.string(from: Date())
+        let timestamp = "\(formattedDate)-\(UUID().uuidString)"
 
         switch encodeTier {
         case .opus:
