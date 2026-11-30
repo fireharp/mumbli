@@ -64,7 +64,9 @@ final class TextInjector {
 
         let pasteboard = NSPasteboard.general
         let initialCount = pasteboard.changeCount
-        let previousItems = clipboardSnapshot(pasteboard)
+        guard let previousItems = clipboardSnapshot(pasteboard) else {
+            return .failed("Could not preserve the clipboard contents")
+        }
         guard pasteboard.changeCount == initialCount else {
             return .failed("The clipboard changed during paste setup")
         }
@@ -84,7 +86,8 @@ final class TextInjector {
         keyUp.postToPid(app.processIdentifier)
         log.log("[TextInjector] Posted Cmd+V to \(app.bundleIdentifier ?? "unknown")")
 
-        // Keep this payload available before allowing the next queued paste.
+        // Quartz provides no paste completion signal. Keep the payload available
+        // during the grace period before restoring or starting the next paste.
         try? await Task.sleep(for: .milliseconds(300))
         if pasteboard.changeCount == clearedCount {
             pasteboard.clearContents()
@@ -95,15 +98,18 @@ final class TextInjector {
         return .clipboardPaste
     }
 
-    private func clipboardSnapshot(_ pasteboard: NSPasteboard) -> [NSPasteboardItem] {
-        return (pasteboard.pasteboardItems ?? []).compactMap { item in
+    private func clipboardSnapshot(_ pasteboard: NSPasteboard) -> [NSPasteboardItem]? {
+        guard let items = pasteboard.pasteboardItems else { return nil }
+        var snapshot: [NSPasteboardItem] = []
+        for item in items {
+            let types = item.types
+            guard !types.isEmpty else { return nil }
             let copy = NSPasteboardItem()
-            for type in item.types {
-                if let data = item.data(forType: type) {
-                    copy.setData(data, forType: type)
-                }
+            for type in types {
+                guard let data = item.data(forType: type), copy.setData(data, forType: type) else { return nil }
             }
-            return copy.types.isEmpty ? nil : copy
+            snapshot.append(copy)
         }
+        return snapshot
     }
 }

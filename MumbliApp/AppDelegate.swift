@@ -12,6 +12,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private let audioCaptureManager = AudioCaptureManager()
     private let textInjector = TextInjector()
     private var currentMode: ActivationMode?
+    private var latestDictationID = UUID()
 
     // Services (direct API)
     private let sttService = ElevenLabsSTTService()
@@ -546,6 +547,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startDictation(mode: ActivationMode) {
+        latestDictationID = UUID()
         currentMode = mode
         audioBuffer = Data()
 
@@ -575,6 +577,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let capturedAudio = audioBuffer
         audioBuffer = Data()
         let capturedMode = currentMode
+        let dictationID = latestDictationID
         currentMode = nil
 
         guard !capturedAudio.isEmpty else {
@@ -632,7 +635,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     if !UserDefaults.standard.bool(forKey: "debugSaveRecordings") {
                         RecordingManager.shared.deleteRecording(named: recordingFilename)
                     }
-                    overlayController.dismiss(afterDelay: 0.3)
+                    if latestDictationID == dictationID {
+                        overlayController.dismiss(afterDelay: 0.3)
+                    }
                     return
                 }
 
@@ -780,7 +785,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 }
 
                 if case .failed(let reason) = result {
-                    overlayController.showError(message: "Paste failed: \(reason)")
+                    if latestDictationID == dictationID {
+                        overlayController.showError(message: "Paste failed: \(reason)")
+                    }
                     return
                 }
 
@@ -804,12 +811,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 )
 
                 // Show error on overlay (auto-dismisses after 2.5s)
-                overlayController.showError(message: error.localizedDescription)
+                if latestDictationID == dictationID {
+                    overlayController.showError(message: error.localizedDescription)
+                }
                 return
             }
 
             // Dismiss overlay after successful processing
-            overlayController.dismiss(afterDelay: 0.3)
+            if latestDictationID == dictationID {
+                overlayController.dismiss(afterDelay: 0.3)
+            }
         }
     }
 

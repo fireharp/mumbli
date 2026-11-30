@@ -64,7 +64,7 @@ This can bypass a Launch Services TCC re-evaluation issue.
 
 ## Text injection
 
-Mumbli sends one Command‑V to the captured app. The app pastes into its focused field. Mumbli restores the previous clipboard contents after the receiving app has had time to read them, provided the clipboard still holds Mumbli’s paste.
+Mumbli sends one Command‑V to the captured app. It keeps the dictation on the clipboard for 300 ms, then restores the previous contents if it still owns the clipboard. An app that reads after this window can receive the restored contents. The dictation remains in History.
 
 ## Diagnostics
 
