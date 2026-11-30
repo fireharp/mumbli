@@ -16,6 +16,10 @@ final class OverlayController {
     ///   - audioCaptureManager: Optional audio capture manager to drive mic-reactive dots.
     ///   - mode: The activation mode, used to visually distinguish hold vs hands-free.
     func show(audioCaptureManager: AudioCaptureManager? = nil, mode: ActivationMode = .hold) {
+        present(audioCaptureManager: audioCaptureManager, mode: mode)
+    }
+
+    private func present(audioCaptureManager: AudioCaptureManager? = nil, mode: ActivationMode = .hold, error: OverlayError? = nil) {
         NSLog("[Overlay] show() called, mode=\(mode)")
         // Clean up any existing overlay immediately
         dismissTimer?.invalidate()
@@ -28,6 +32,7 @@ final class OverlayController {
         self.audioLevelProvider = audioProvider
 
         let stateProvider = OverlayStateProvider()
+        stateProvider.error = error
         self.overlayState = stateProvider
 
         if let acm = audioCaptureManager {
@@ -39,8 +44,9 @@ final class OverlayController {
         }
 
         let hostingView = NSHostingView(rootView: OverlayRootView(audioLevelProvider: audioProvider, stateProvider: stateProvider, mode: mode))
-        let frame = NSRect(x: 0, y: 0, width: 56, height: 56)
+        let frame = NSRect(x: 0, y: 0, width: error == nil ? 56 : 220, height: 56)
         hostingView.frame = frame
+        hostingView.autoresizingMask = [.width, .height]
 
         // NSHostingView draws an opaque background by default, which shows as a
         // visible rectangle behind the rounded pill shape. To fix this:
@@ -117,24 +123,20 @@ final class OverlayController {
         overlayState?.isProcessing = true
     }
 
-    /// Switch the overlay to error state, then auto-dismiss after 2s.
-    func showError(message: String) {
+    /// Present a dictation error even when capture stopped before the listening HUD appeared.
+    func showError(message: String, label: String? = nil, recordingSaved: Bool = true) {
         NSLog("[Overlay] showError() called: %@", message)
-        audioLevelCancellable?.cancel()
-        audioLevelCancellable = nil
-        overlayState?.isProcessing = false
-        overlayState?.errorMessage = message
-
-        // Resize window wider for error message
-        if let window = window, let screen = NSScreen.main {
+        let error = OverlayError(message: message, label: label, recordingSaved: recordingSaved)
+        if let window {
+            audioLevelCancellable?.cancel()
+            audioLevelCancellable = nil
+            overlayState?.isProcessing = false
+            overlayState?.error = error
             let newWidth: CGFloat = 220
-            let screenFrame = screen.visibleFrame
-            let x = screenFrame.midX - newWidth / 2
-            let currentY = window.frame.origin.y
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.2
-                window.animator().setFrame(NSRect(x: x, y: currentY, width: newWidth, height: 56), display: true)
-            }
+            let x = window.frame.midX - newWidth / 2
+            window.setFrame(NSRect(x: x, y: window.frame.origin.y, width: newWidth, height: 56), display: true)
+        } else {
+            present(error: error)
         }
 
         dismiss(afterDelay: 2.5)
@@ -145,10 +147,10 @@ final class OverlayController {
         NSLog("[Overlay] dismiss(afterDelay: %.2f) called", delay)
         dismissTimer?.invalidate()
         if delay > 0 {
-            dismissTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-                guard let self = self else { return }
-                Task { @MainActor [weak self] in
-                    self?.performDismiss()
+            dismissTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self, weak window] _ in
+                Task { @MainActor [weak self, weak window] in
+                    guard let self, let window, self.window === window else { return }
+                    self.performDismiss()
                 }
             }
         } else {
@@ -158,6 +160,9 @@ final class OverlayController {
 
     private func performDismiss() {
         guard let window = window else { return }
+        self.window = nil
+        audioLevelProvider = nil
+        overlayState = nil
         audioLevelCancellable?.cancel()
         audioLevelCancellable = nil
         let currentOrigin = window.frame.origin
@@ -167,11 +172,8 @@ final class OverlayController {
             window.animator().alphaValue = 0
             // Slide down 4px during fade out (back toward bottom edge)
             window.animator().setFrameOrigin(NSPoint(x: currentOrigin.x, y: currentOrigin.y - 4))
-        }, completionHandler: { [weak self] in
-            self?.window?.orderOut(nil)
-            self?.window = nil
-            self?.audioLevelProvider = nil
-            self?.overlayState = nil
+        }, completionHandler: {
+            window.orderOut(nil)
         })
     }
 }
@@ -282,7 +284,13 @@ struct ListeningIndicatorView: View {
 /// Observable object that tracks whether the overlay is in listening, processing, or error state.
 class OverlayStateProvider: ObservableObject {
     @Published var isProcessing = false
-    @Published var errorMessage: String?
+    @Published var error: OverlayError?
+}
+
+struct OverlayError {
+    let message: String
+    let label: String?
+    let recordingSaved: Bool
 }
 
 /// Observable object that bridges audio level data to SwiftUI.
@@ -309,8 +317,8 @@ struct OverlayRootView: View {
     let mode: ActivationMode
 
     var body: some View {
-        if let errorMessage = stateProvider.errorMessage {
-            ErrorIndicatorView(message: errorMessage)
+        if let error = stateProvider.error {
+            ErrorIndicatorView(error: error)
                 .transition(.opacity)
         } else if stateProvider.isProcessing {
             ProcessingIndicatorView(wasHandsFree: mode == .handsFree)
@@ -374,12 +382,14 @@ struct ProcessingIndicatorView: View {
     }
 }
 
-/// Error indicator shown when STT or polishing fails.
+/// Error indicator for capture and transcription failures.
 struct ErrorIndicatorView: View {
-    let message: String
+    let error: OverlayError
 
     /// Extract a short user-friendly label from the full error.
     private var shortLabel: String {
+        if let label = error.label { return label }
+        let message = error.message
         if message.contains("quota_exceeded") || message.contains("quota") {
             return "Quota exceeded"
         } else if message.contains("401") || message.contains("Unauthorized") {
@@ -404,9 +414,11 @@ struct ErrorIndicatorView: View {
                 .foregroundColor(.primary.opacity(0.85))
                 .lineLimit(1)
 
-            Text("(saved)")
-                .font(.system(size: 10, weight: .regular, design: .rounded))
-                .foregroundColor(.secondary)
+            if error.recordingSaved {
+                Text("(saved)")
+                    .font(.system(size: 10, weight: .regular, design: .rounded))
+                    .foregroundColor(.secondary)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)

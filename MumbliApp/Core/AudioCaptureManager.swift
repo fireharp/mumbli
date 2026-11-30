@@ -2,32 +2,14 @@ import AVFoundation
 import Combine
 import CoreAudio
 
-/// Captures audio from the microphone and delivers PCM 16-bit 16kHz mono chunks.
+/// Captures a specific microphone and delivers 16 kHz mono PCM for dictation.
+@MainActor
 final class AudioCaptureManager {
-    /// Called with each audio buffer chunk (PCM 16-bit 16kHz mono).
-    var onAudioChunk: ((Data) -> Void)?
+    @Published private(set) var audioLevel: Float = 0
 
-    /// Current normalized microphone input level (0.0-1.0), smoothed with EMA.
-    @Published var audioLevel: Float = 0.0
+    private let sessionQueue = DispatchQueue(label: "com.mumbli.audio-session", qos: .userInitiated)
+    private var capture: Capture?
 
-    private var audioEngine: AVAudioEngine?
-    private var isCapturing = false
-    private var smoothedLevel: Float = 0.0
-    private let smoothingAlpha: Float = 0.3
-    private var previousDefaultInputDevice: AudioDeviceID?
-    private var hasLoggedFormat = false
-    private var chunkCount = 0
-    private var totalBytesDelivered = 0
-
-    /// The desired output format: PCM 16-bit integer, 16kHz, mono.
-    private let outputFormat = AVAudioFormat(
-        commonFormat: .pcmFormatInt16,
-        sampleRate: 16000,
-        channels: 1,
-        interleaved: true
-    )!
-
-    /// Check if the app has microphone permission.
     static func requestPermission(completion: @escaping (Bool) -> Void) {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized:
@@ -41,374 +23,260 @@ final class AudioCaptureManager {
         }
     }
 
-    /// Select the specific microphone chosen in Settings (by UID) to prevent
-    /// Bluetooth headphones from switching from A2DP to HFP profile.
-    /// Falls back to the first built-in microphone if no selection or device not found.
-    private func selectPreferredMicrophone() {
-        let allDeviceIDs = Self.getAllAudioInputDeviceIDs()
-        guard !allDeviceIDs.isEmpty else {
-            NSLog("[AudioCaptureManager] No audio input devices found")
+    func startCapture(
+        onFirstAudio: @escaping () -> Void = {},
+        onFailure: @escaping (Error) -> Void = { _ in }
+    ) {
+        guard capture == nil else { return }
+        let selectedUID = UserDefaults.standard.string(forKey: "selectedMicrophoneID")
+        let capture = Capture(onAudio: { [weak self] capture, level, isFirst in
+            guard let self, self.capture === capture else { return }
+            self.audioLevel = level
+            if isFirst { onFirstAudio() }
+        }, onFailure: { [weak self] capture, error in
+            guard let self, self.capture === capture else { return }
+            onFailure(error)
+        })
+        self.capture = capture
+        sessionQueue.async {
+            do {
+                try capture.start(selectedUID: selectedUID)
+            } catch {
+                capture.reportFailure(error)
+            }
+        }
+    }
+
+    func stopCapture(completion: @escaping (Data, Error?) -> Void = { _, _ in }) {
+        guard let capture else {
+            DispatchQueue.main.async { completion(Data(), nil) }
             return
         }
-
-        // Save the current default input so we can restore it on stop
-        savePreviousDefaultInput()
-
-        // Try the user-selected device from Settings first
-        let selectedUID = UserDefaults.standard.string(forKey: "selectedMicrophoneID") ?? ""
-        if !selectedUID.isEmpty, let deviceID = Self.findDeviceByUID(selectedUID, among: allDeviceIDs) {
-            if setDefaultInputDevice(deviceID) {
-                NSLog("[AudioCaptureManager] Set input to user-selected device UID=%@ (device %d)", selectedUID, deviceID)
-                return
+        self.capture = nil
+        capture.stopAcceptingSamples()
+        sessionQueue.async {
+            let (audio, error) = capture.stop()
+            DispatchQueue.main.async {
+                FileLogger.shared.log("[AudioCapture] Stopped with \(audio.count) PCM bytes")
+                completion(audio, error)
             }
         }
-
-        // Fallback: find the first built-in microphone
-        if let builtInID = Self.findBuiltInMicrophone(among: allDeviceIDs) {
-            if setDefaultInputDevice(builtInID) {
-                NSLog("[AudioCaptureManager] Fallback: set input to built-in microphone (device %d)", builtInID)
-                return
-            }
-        }
-
-        NSLog("[AudioCaptureManager] No suitable microphone found — using system default")
-    }
-
-    /// Get all audio device IDs that have input streams.
-    private static func getAllAudioInputDeviceIDs() -> [AudioDeviceID] {
-        var propertyAddress = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-
-        var dataSize: UInt32 = 0
-        var status = AudioObjectGetPropertyDataSize(
-            AudioObjectID(kAudioObjectSystemObject),
-            &propertyAddress,
-            0, nil,
-            &dataSize
-        )
-        guard status == noErr else { return [] }
-
-        let deviceCount = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
-        var deviceIDs = [AudioDeviceID](repeating: 0, count: deviceCount)
-        status = AudioObjectGetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &propertyAddress,
-            0, nil,
-            &dataSize,
-            &deviceIDs
-        )
-        guard status == noErr else { return [] }
-
-        // Filter to only devices with input streams
-        return deviceIDs.filter { deviceID in
-            var inputStreamAddress = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyStreams,
-                mScope: kAudioDevicePropertyScopeInput,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            var streamSize: UInt32 = 0
-            let streamStatus = AudioObjectGetPropertyDataSize(deviceID, &inputStreamAddress, 0, nil, &streamSize)
-            return streamStatus == noErr && streamSize > 0
-        }
-    }
-
-    /// Find a CoreAudio device ID by matching its UID string (from AVCaptureDevice.uniqueID).
-    private static func findDeviceByUID(_ uid: String, among deviceIDs: [AudioDeviceID]) -> AudioDeviceID? {
-        for deviceID in deviceIDs {
-            var address = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyDeviceUID,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            var uidCF: CFString? = nil
-            var size = UInt32(MemoryLayout<CFString?>.size)
-            let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &uidCF)
-            if status == noErr, let deviceUID = uidCF as String?, deviceUID == uid {
-                return deviceID
-            }
-        }
-        return nil
-    }
-
-    /// Find the first built-in microphone by transport type.
-    private static func findBuiltInMicrophone(among deviceIDs: [AudioDeviceID]) -> AudioDeviceID? {
-        for deviceID in deviceIDs {
-            var transportType: UInt32 = 0
-            var transportSize = UInt32(MemoryLayout<UInt32>.size)
-            var transportAddress = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyTransportType,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            let status = AudioObjectGetPropertyData(deviceID, &transportAddress, 0, nil, &transportSize, &transportType)
-            if status == noErr && transportType == kAudioDeviceTransportTypeBuiltIn {
-                return deviceID
-            }
-        }
-        return nil
-    }
-
-    /// Save the current system default input device for later restoration.
-    private func savePreviousDefaultInput() {
-        var currentDefault: AudioDeviceID = 0
-        var currentDefaultSize = UInt32(MemoryLayout<AudioDeviceID>.size)
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        if AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &currentDefaultSize, &currentDefault) == noErr {
-            previousDefaultInputDevice = currentDefault
-        }
-    }
-
-    /// Set a specific input device directly on the AVAudioEngine's input audio unit.
-    /// This does NOT change the system default input, so it won't trigger Bluetooth HFP switch.
-    private func setInputDeviceOnEngine(engine: AVAudioEngine) {
-        let allDeviceIDs = Self.getAllAudioInputDeviceIDs()
-
-        // Try user's selected device first
-        var targetDeviceID: AudioDeviceID?
-        if let selectedUID = UserDefaults.standard.string(forKey: "selectedMicrophoneID") {
-            targetDeviceID = Self.findDeviceByUID(selectedUID, among: allDeviceIDs)
-            if targetDeviceID != nil {
-                NSLog("[AudioCaptureManager] Setting engine input to user-selected device UID=%@", selectedUID)
-            }
-        }
-
-        // Fallback: built-in mic
-        if targetDeviceID == nil {
-            targetDeviceID = Self.findBuiltInMicrophone(among: allDeviceIDs)
-            if targetDeviceID != nil {
-                NSLog("[AudioCaptureManager] Setting engine input to built-in microphone")
-            }
-        }
-
-        guard var deviceID = targetDeviceID else {
-            NSLog("[AudioCaptureManager] No target device found — using engine default")
-            return
-        }
-
-        // Set the device on the input node's audio unit via kAudioOutputUnitProperty_CurrentDevice
-        let inputNode = engine.inputNode
-        let audioUnit = inputNode.audioUnit!
-        let status = AudioUnitSetProperty(
-            audioUnit,
-            kAudioOutputUnitProperty_CurrentDevice,
-            kAudioUnitScope_Global,
-            0,
-            &deviceID,
-            UInt32(MemoryLayout<AudioDeviceID>.size)
-        )
-        if status == noErr {
-            NSLog("[AudioCaptureManager] Successfully set engine input device to %d", deviceID)
-        } else {
-            NSLog("[AudioCaptureManager] Failed to set engine input device (status %d) — using default", status)
-        }
-    }
-
-    /// Set a specific device as the system default input (DEPRECATED — triggers Bluetooth HFP).
-    private func setDefaultInputDevice(_ deviceID: AudioDeviceID) -> Bool {
-        var mutableDeviceID = deviceID
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let status = AudioObjectSetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            0, nil,
-            UInt32(MemoryLayout<AudioDeviceID>.size),
-            &mutableDeviceID
-        )
-        return status == noErr
-    }
-
-    func startCapture() throws {
-        guard !isCapturing else { return }
-
-        // Tear down any existing engine before switching devices
-        if let existingEngine = audioEngine {
-            existingEngine.inputNode.removeTap(onBus: 0)
-            existingEngine.stop()
-            audioEngine = nil
-        }
-
-        // Temporarily switch system default input to the user-selected mic.
-        // Restored in stopCapture() via restorePreviousInputDevice().
-        selectPreferredMicrophone()
-
-        let engine = AVAudioEngine()
-        let inputNode = engine.inputNode
-        let nativeFormat = inputNode.outputFormat(forBus: 0)
-
-        NSLog("[AudioCaptureManager] Input node native format: %@ (channels=%d, sampleRate=%.0f)", nativeFormat.description, nativeFormat.channelCount, nativeFormat.sampleRate)
-
-        // Always use nil format for installTap — safest approach, lets AVAudioEngine
-        // negotiate the correct format with the hardware. We convert in the callback.
-        inputNode.installTap(onBus: 0, bufferSize: 4096, format: nil) { [weak self] buffer, _ in
-            guard let self = self else { return }
-            self.updateAudioLevel(buffer: buffer)
-            self.convertAndDeliver(buffer: buffer)
-        }
-
-        engine.prepare()
-        try engine.start()
-
-        audioEngine = engine
-        isCapturing = true
-    }
-
-    func stopCapture() {
-        guard isCapturing else { return }
-        audioEngine?.inputNode.removeTap(onBus: 0)
-        audioEngine?.stop()
-        audioEngine = nil
-        isCapturing = false
-        audioLevel = 0.0
-        smoothedLevel = 0.0
-        hasLoggedFormat = false
-        NSLog("[AudioCaptureManager] Stopped: delivered %d chunks, %d bytes total", chunkCount, totalBytesDelivered)
-        chunkCount = 0
-        totalBytesDelivered = 0
-        restorePreviousInputDevice()
-    }
-
-    /// Restore the default input device that was active before we switched to built-in mic.
-    private func restorePreviousInputDevice() {
-        guard var deviceID = previousDefaultInputDevice else { return }
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let status = AudioObjectSetPropertyData(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            0, nil,
-            UInt32(MemoryLayout<AudioDeviceID>.size),
-            &deviceID
-        )
-        if status == noErr {
-            NSLog("[AudioCaptureManager] Restored previous default input device (%d)", deviceID)
-        }
-        previousDefaultInputDevice = nil
-    }
-
-    private func updateAudioLevel(buffer: AVAudioPCMBuffer) {
-        guard let channelData = buffer.floatChannelData else { return }
-        let frames = Int(buffer.frameLength)
-        guard frames > 0 else { return }
-
-        // Calculate average power in dB
-        var sum: Float = 0
-        let data = channelData[0]
-        for i in 0..<frames {
-            let sample = data[i]
-            sum += sample * sample
-        }
-        let meanSquare = sum / Float(frames)
-        let rms = sqrtf(meanSquare)
-        let db = 20 * log10f(max(rms, 1e-7))
-
-        // Normalize from dB to 0.0-1.0 (noise floor at -50dB, max at 0dB)
-        let normalized = max(0, min(1, (db + 50) / 50))
-
-        // Exponential moving average smoothing
-        smoothedLevel = smoothingAlpha * normalized + (1 - smoothingAlpha) * smoothedLevel
-
-        let level = smoothedLevel
-        DispatchQueue.main.async { [weak self] in
-            self?.audioLevel = level
-        }
-    }
-
-    private var lazyConverter: AVAudioConverter?
-
-    private func convertAndDeliver(buffer: AVAudioPCMBuffer) {
-        // Create converter lazily on first buffer (now we know the actual input format)
-        if lazyConverter == nil || lazyConverter!.inputFormat != buffer.format {
-            lazyConverter = AVAudioConverter(from: buffer.format, to: outputFormat)
-            if lazyConverter == nil {
-                NSLog("[AudioCaptureManager] Failed to create converter from %@ to %@", buffer.format.description, outputFormat.description)
-                return
-            }
-        }
-        let converter = lazyConverter!
-        if !hasLoggedFormat {
-            hasLoggedFormat = true
-            NSLog("[AudioCaptureManager] Converting: input=%@ -> output=%@", buffer.format.description, outputFormat.description)
-            NSLog("[AudioCaptureManager] Input: %.0fHz %d-ch, Output: %.0fHz %d-ch",
-                  buffer.format.sampleRate, buffer.format.channelCount,
-                  outputFormat.sampleRate, outputFormat.channelCount)
-        }
-
-        let frameCapacity = AVAudioFrameCount(
-            Double(buffer.frameLength) * (outputFormat.sampleRate / buffer.format.sampleRate)
-        )
-        guard frameCapacity > 0 else { return }
-
-        guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: frameCapacity) else {
-            return
-        }
-
-        var error: NSError?
-        var inputConsumed = false
-        converter.convert(to: outputBuffer, error: &error) { _, outStatus in
-            if inputConsumed {
-                outStatus.pointee = .noDataNow
-                return nil
-            }
-            inputConsumed = true
-            outStatus.pointee = .haveData
-            return buffer
-        }
-
-        if let error = error {
-            print("[AudioCaptureManager] Conversion error: \(error)")
-            return
-        }
-
-        guard outputBuffer.frameLength > 0 else { return }
-
-        let byteCount = Int(outputBuffer.frameLength) * Int(outputFormat.streamDescription.pointee.mBytesPerFrame)
-        guard let int16Data = outputBuffer.int16ChannelData else { return }
-        let data = Data(bytes: int16Data[0], count: byteCount)
-
-        chunkCount += 1
-        totalBytesDelivered += byteCount
-
-        // Log first few chunks and then every 50th to diagnose audio content
-        if chunkCount <= 3 || chunkCount % 50 == 0 {
-            var maxAmp: Int16 = 0
-            let samples = int16Data[0]
-            for i in 0..<Int(outputBuffer.frameLength) {
-                let abs = samples[i] < 0 ? -samples[i] : samples[i]
-                if abs > maxAmp { maxAmp = abs }
-            }
-            NSLog("[AudioCaptureManager] Chunk #%d: %d bytes, %d frames, maxAmplitude=%d, totalDelivered=%d",
-                  chunkCount, byteCount, outputBuffer.frameLength, maxAmp, totalBytesDelivered)
-        }
-
-        onAudioChunk?(data)
-    }
-
-    deinit {
-        stopCapture()
+        audioLevel = 0
     }
 }
 
-enum AudioCaptureError: Error, LocalizedError {
-    case converterCreationFailed
+private final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
+    // Hardware and observers are owned by the manager's session queue.
+    private var session: AVCaptureSession?
+    private var output: AVCaptureAudioDataOutput?
+    private var observers: [NSObjectProtocol] = []
+    private let sampleQueue = DispatchQueue(label: "com.mumbli.audio-samples", qos: .userInitiated)
+    private let onAudio: @MainActor (Capture, Float, Bool) -> Void
+    private let onFailure: @MainActor (Capture, Error) -> Void
+
+    // Sample data and health state are confined to sampleQueue.
+    private var acceptingSamples = true
+    private var audio = Data()
+    private var smoothedLevel: Float = 0
+    private var lastSampleTime: DispatchTime?
+    private var watchdog: DispatchSourceTimer?
+    private var terminalError: Error?
+
+    init(
+        onAudio: @escaping @MainActor (Capture, Float, Bool) -> Void,
+        onFailure: @escaping @MainActor (Capture, Error) -> Void
+    ) {
+        self.onAudio = onAudio
+        self.onFailure = onFailure
+    }
+
+    private var shouldStart: Bool {
+        sampleQueue.sync { acceptingSamples }
+    }
+
+    func start(selectedUID: String?) throws {
+        guard shouldStart else { return }
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            throw AudioCaptureError.permissionDenied
+        }
+        let selected = selectedUID.flatMap { AVCaptureDevice(uniqueID: $0) }
+            .flatMap { $0.isConnected && $0.hasMediaType(.audio) ? $0 : nil }
+        guard let device = selected ?? Self.builtInMicrophone() ?? AVCaptureDevice.default(for: .audio) else {
+            throw AudioCaptureError.unavailable
+        }
+
+        guard shouldStart else { return }
+        let input = try AVCaptureDeviceInput(device: device)
+        let session = AVCaptureSession()
+        let output = AVCaptureAudioDataOutput()
+        self.session = session
+        self.output = output
+        guard session.canAddInput(input) else { throw AudioCaptureError.unavailable }
+        session.addInput(input)
+        output.audioSettings = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 16000,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ]
+        output.setSampleBufferDelegate(self, queue: sampleQueue)
+        guard session.canAddOutput(output) else { throw AudioCaptureError.unavailable }
+        session.addOutput(output)
+
+        observeInterruptions(session: session, deviceID: device.uniqueID)
+        guard shouldStart else { return }
+        let deviceName = device.localizedName
+        DispatchQueue.main.async {
+            FileLogger.shared.log("[AudioCapture] Opening input \(deviceName)")
+        }
+        session.startRunning()
+        guard session.isRunning else { throw AudioCaptureError.unavailable }
+    }
+
+    private func observeInterruptions(session: AVCaptureSession, deviceID: String) {
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: .AVCaptureSessionRuntimeError, object: session, queue: nil) { [weak self] notification in
+                let error = notification.userInfo?[AVCaptureSessionErrorKey] as? Error
+                self?.reportFailure(error ?? AudioCaptureError.interrupted)
+            },
+            center.addObserver(forName: .AVCaptureSessionWasInterrupted, object: session, queue: nil) { [weak self] _ in
+                self?.reportFailure(AudioCaptureError.interrupted)
+            },
+            center.addObserver(forName: .AVCaptureDeviceWasDisconnected, object: nil, queue: nil) { [weak self] notification in
+                guard (notification.object as? AVCaptureDevice)?.uniqueID == deviceID else { return }
+                self?.reportFailure(AudioCaptureError.disconnected)
+            }
+        ]
+    }
+
+    private static func builtInMicrophone() -> AVCaptureDevice? {
+        let types: [AVCaptureDevice.DeviceType]
+        if #available(macOS 14.0, *) {
+            types = [.microphone, .external]
+        } else {
+            types = [.builtInMicrophone, .externalUnknown]
+        }
+        let devices = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .audio, position: .unspecified).devices
+        return devices.first { device in
+            let uid = device.uniqueID as CFString
+            var deviceID = AudioDeviceID(0)
+            var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+            var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+                                                     mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+            let status = withUnsafePointer(to: uid) { qualifier in
+                AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address,
+                                           UInt32(MemoryLayout<CFString>.size), qualifier, &size, &deviceID)
+            }
+            guard status == noErr, deviceID != kAudioObjectUnknown else { return false }
+            address.mSelector = kAudioDevicePropertyTransportType
+            var transport: UInt32 = 0
+            size = UInt32(MemoryLayout<UInt32>.size)
+            return AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &transport) == noErr
+                && transport == kAudioDeviceTransportTypeBuiltIn
+        }
+    }
+
+    func stopAcceptingSamples() {
+        // Keep samples already queued at release and reject later deliveries.
+        sampleQueue.async {
+            self.acceptingSamples = false
+            self.watchdog?.cancel()
+        }
+    }
+
+    func stop() -> (Data, Error?) {
+        if let session, session.isRunning { session.stopRunning() }
+        output?.setSampleBufferDelegate(nil, queue: nil)
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers.removeAll()
+        output = nil
+        session = nil
+        return sampleQueue.sync {
+            (audio, terminalError)
+        }
+    }
+
+    func reportFailure(_ error: Error) {
+        sampleQueue.async { self.fail(error) }
+    }
+
+    private func fail(_ error: Error) {
+        guard terminalError == nil else { return }
+        terminalError = error
+        watchdog?.cancel()
+        DispatchQueue.main.async { self.onFailure(self, error) }
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+        guard acceptingSamples, terminalError == nil else { return }
+        let frames = CMSampleBufferGetNumSamples(sample)
+        guard frames > 0 else { return }
+        guard let format = CMSampleBufferGetFormatDescription(sample),
+              let stream = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+              stream.mFormatID == kAudioFormatLinearPCM, stream.mSampleRate == 16000,
+              stream.mChannelsPerFrame == 1, stream.mBitsPerChannel == 16,
+              stream.mBytesPerFrame == 2, stream.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0,
+              stream.mFormatFlags & kAudioFormatFlagIsBigEndian == 0,
+              let buffer = CMSampleBufferGetDataBuffer(sample) else {
+            fail(AudioCaptureError.unexpectedFormat)
+            return
+        }
+
+        let byteCount = frames * 2
+        var pcm = Data(count: byteCount)
+        let status = pcm.withUnsafeMutableBytes { bytes in
+            CMBlockBufferCopyDataBytes(buffer, atOffset: 0, dataLength: byteCount, destination: bytes.baseAddress!)
+        }
+        guard status == noErr else {
+            fail(AudioCaptureError.unexpectedFormat)
+            return
+        }
+
+        let isFirst = audio.isEmpty
+        audio.append(pcm)
+        lastSampleTime = .now()
+        let power = pcm.withUnsafeBytes { bytes in
+            bytes.bindMemory(to: Int16.self).reduce(Float(0)) { sum, sample in
+                let value = Float(sample) / 32768
+                return sum + value * value
+            }
+        } / Float(frames)
+        let decibels = 10 * log10f(max(power, 1e-14))
+        smoothedLevel = 0.3 * max(0, min(1, (decibels + 50) / 50)) + 0.7 * smoothedLevel
+        let level = smoothedLevel
+        DispatchQueue.main.async {
+            self.onAudio(self, level, isFirst)
+        }
+        if isFirst { monitorSampleDelivery() }
+    }
+
+    private func monitorSampleDelivery() {
+        let timer = DispatchSource.makeTimerSource(queue: sampleQueue)
+        timer.schedule(deadline: .now() + .milliseconds(500), repeating: .milliseconds(500))
+        timer.setEventHandler { [weak self] in
+            guard let self, self.acceptingSamples, let lastSampleTime = self.lastSampleTime,
+                  lastSampleTime + .milliseconds(1500) <= .now() else { return }
+            self.fail(AudioCaptureError.interrupted)
+        }
+        watchdog = timer
+        timer.resume()
+    }
+}
+
+private enum AudioCaptureError: LocalizedError {
+    case permissionDenied, unavailable, unexpectedFormat, interrupted, disconnected
 
     var errorDescription: String? {
         switch self {
-        case .converterCreationFailed:
-            return "Failed to create audio format converter"
+        case .permissionDenied: return "Microphone access is off"
+        case .unavailable: return "Microphone unavailable"
+        case .unexpectedFormat: return "Unsupported microphone format"
+        case .interrupted: return "Microphone recording was interrupted"
+        case .disconnected: return "Microphone disconnected"
         }
     }
 }
