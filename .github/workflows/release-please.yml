@@ -1,13 +1,12 @@
-name: Release Please
+name: Build signed v0.7.5 installer
 
 on:
   push:
     branches:
-      - main
+      - release/recover-v0.7.5
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   release-please:
@@ -16,16 +15,23 @@ jobs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
-      - uses: googleapis/release-please-action@v4
+      - name: Verify the existing release
         id: release
-        with:
-          config-file: .github/release-please-config.json
-          manifest-file: .github/.release-please-manifest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG=v0.7.5
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = 'f65fd023f62c38fb8b0c72c39ccc40ebfc3bb1bb'
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets \
+            | jq -e '.isDraft == false and (.assets | length == 0)'
+          echo "release_created=true" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
 
   build-dmg:
     needs: release-please
     if: needs.release-please.outputs.release_created
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     permissions:
       contents: write
       id-token: write
@@ -51,6 +57,7 @@ jobs:
       # own (by-then-unreliable) git diff.
       - name: Capture pre-xcodegen git state
         run: |
+          test "$(git rev-parse HEAD)" = 'f65fd023f62c38fb8b0c72c39ccc40ebfc3bb1bb'
           if git diff --quiet HEAD; then
             echo "MUMBLI_SOURCE_STATE=clean" >> "$GITHUB_ENV"
           else
@@ -97,8 +104,8 @@ jobs:
             echo "mode=developer-id" >> "$GITHUB_OUTPUT"
             echo "::notice::Signing mode: Developer ID (signed + notarized)"
           else
-            echo "mode=adhoc" >> "$GITHUB_OUTPUT"
-            echo "::warning::MACOS_CERTIFICATE not set — falling back to ad-hoc signing. The DMG will not be notarized and Gatekeeper will block it on first open. See docs/for-developers/release-signing.mdx"
+            echo "::error::MACOS_CERTIFICATE is required for the signed recovery build."
+            exit 1
           fi
 
       - name: Import Developer ID certificate
@@ -142,11 +149,19 @@ jobs:
             -configuration Release \
             -archivePath build/Mumbli.xcarchive \
             CODE_SIGN_IDENTITY="-" \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO
 
       - name: Extract app from archive
         run: |
           cp -R build/Mumbli.xcarchive/Products/Applications/Mumbli.app build/Mumbli.app
+
+      - name: Verify both app architectures
+        run: |
+          APP=build/Mumbli.app
+          EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Contents/Info.plist")
+          lipo -verify_arch arm64 x86_64 "$APP/Contents/MacOS/$EXECUTABLE"
 
       - name: Sign app
         env:
@@ -250,8 +265,7 @@ jobs:
           gh release upload "${{ needs.release-please.outputs.tag_name }}" \
             "Mumbli-${{ steps.version.outputs.version }}.dmg" \
             Mumbli.dmg \
-            checksums.txt \
-            --clobber
+            checksums.txt
 
       - name: Print release binding inputs
         env:
@@ -274,7 +288,7 @@ jobs:
             echo "| cdhash | \`$CDHASH\` |"
             echo "| team_id | \`${TEAM:-<none>}\` |"
             echo "| dmg_sha256 | \`${{ steps.checksums.outputs.dmg_sha256 }}\` |"
-            echo "| commit | \`$GITHUB_SHA\` |"
+            echo "| commit | \`$(git rev-parse HEAD)\` |"
             echo "| run | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID |"
           } >> "$GITHUB_STEP_SUMMARY"
 
