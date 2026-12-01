@@ -2,15 +2,14 @@ import Cocoa
 import ApplicationServices
 import CoreGraphics
 
-/// Selects one delivery method for each dictation before editing the target.
+/// Sends one paste shortcut for each dictation.
 @MainActor
 final class TextInjector {
     private let log = FileLogger.shared
     private var queuedInsertion: Task<InjectionResult, Never>?
-    private var pendingPaste: PendingPaste?
+    private var previousPasteObservation: Task<Void, Never>?
 
     enum InjectionResult {
-        case accessibilityAPI
         case clipboardPaste
         case failed(String)
     }
@@ -36,6 +35,7 @@ final class TextInjector {
         let precedingInsertion = queuedInsertion
         let insertion = Task {
             _ = await precedingInsertion?.value
+            await previousPasteObservation?.value
             return await insertOnce(text, into: target)
         }
         queuedInsertion = insertion
@@ -47,18 +47,6 @@ final class TextInjector {
             return .failed("The target app is no longer available")
         }
         let app = target.app
-        if let element = target.element {
-            var writable = DarwinBoolean(false)
-            let attribute = kAXSelectedTextAttribute as CFString
-            if AXUIElementIsAttributeSettable(element, attribute, &writable) == .success, writable.boolValue {
-                let status = AXUIElementSetAttributeValue(element, attribute, text as CFString)
-                guard status == .success else {
-                    return .failed("Accessibility insertion could not be confirmed (\(status.rawValue))")
-                }
-                return .accessibilityAPI
-            }
-        }
-
         guard CGPreflightPostEventAccess() else {
             return .failed("Accessibility access is required to paste")
         }
@@ -86,11 +74,6 @@ final class TextInjector {
 
         let pasteboard = NSPasteboard.general
         let initialCount = pasteboard.changeCount
-        // A second fallback could replace a transcript before the first app reads it.
-        if let pendingPaste, pendingPaste.changeCount == initialCount,
-           !pendingPaste.insertionObserved {
-            return .failed("Previous paste is unconfirmed. The new dictation is saved in History.")
-        }
         let expectedEdit = focusedElement.flatMap { ExpectedEdit(element: $0, inserting: text) }
         guard let previousItems = clipboardSnapshot(pasteboard) else {
             return .failed("Could not preserve the clipboard contents")
@@ -110,26 +93,20 @@ final class TextInjector {
         guard pasteboard.changeCount == clearedCount else {
             return .failed("The clipboard changed during paste setup")
         }
-        let paste = PendingPaste(changeCount: clearedCount, expectedEdit: expectedEdit)
-        pendingPaste = paste
         keyDown.postToPid(app.processIdentifier)
         keyUp.postToPid(app.processIdentifier)
         log.log("[TextInjector] Posted Cmd+V to \(app.bundleIdentifier ?? "unknown")")
 
-        await observePaste(paste, on: pasteboard)
-        return .clipboardPaste
-    }
-
-    private func observePaste(_ paste: PendingPaste, on pasteboard: NSPasteboard) async {
-        guard paste.expectedEdit != nil else { return }
+        // Give the receiver time to read before a queued paste replaces this text.
+        // Some editors provide no useful readback, so the wait must be bounded.
         let deadline = ContinuousClock.now + .seconds(1)
-        repeat {
-            if pasteboard.changeCount != paste.changeCount || paste.insertionObserved {
-                pendingPaste = nil
-                return
+        previousPasteObservation = Task {
+            while ContinuousClock.now < deadline, pasteboard.changeCount == clearedCount,
+                  expectedEdit?.isVisible != true, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(25))
             }
-            try? await Task.sleep(for: .milliseconds(25))
-        } while ContinuousClock.now < deadline && !Task.isCancelled
+        }
+        return .clipboardPaste
     }
 
     private static func focusedElement(in app: NSRunningApplication) -> AXUIElement? {
@@ -138,13 +115,6 @@ final class TextInjector {
         guard AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
-    }
-
-    private struct PendingPaste {
-        let changeCount: Int
-        let expectedEdit: ExpectedEdit?
-
-        var insertionObserved: Bool { expectedEdit?.isVisible == true }
     }
 
     /// Recognize an exact edit before reusing a clipboard that still holds an earlier paste.

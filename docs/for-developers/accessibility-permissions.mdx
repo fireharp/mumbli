@@ -7,9 +7,9 @@ description: "How macOS TCC permissions work with Mumbli, why they break, and ho
 
 Mumbli requires macOS Accessibility permission to:
 
-1. **Read the focused text field** via `AXUIElementCopyAttributeValue` (to inject text at the cursor)
+1. **Read the focused text field** via `AXUIElementCopyAttributeValue` to check the paste target
 2. **Create CGEvent taps** to listen for the Fn/Globe key
-3. **Post CGEvent key events** for the Cmd+V clipboard fallback
+3. **Post CGEvent key events** for the Cmd+V paste shortcut
 
 All three are gated by macOS TCC (Transparency, Consent, and Control).
 
@@ -64,9 +64,7 @@ This can bypass a Launch Services TCC re-evaluation issue.
 
 ## Text injection
 
-Mumbli uses one Accessibility write when the captured field exposes writable selected text. An uncertain write result is reported as a paste error and the dictation is saved in History.
-
-For other fields, Mumbli sends one Command‑V and leaves the dictation on the clipboard. If the field is readable, Mumbli checks for the expected edit before starting another queued paste. Once it observes the edit, later typing does not affect that confirmation. If the edit cannot be confirmed and the clipboard still holds the previous dictation, you can copy the new dictation from History.
+Mumbli sends one Cmd+V to the captured target and leaves the dictated text on the clipboard. A queued paste waits up to one second for the previous edit to appear or for the clipboard to change. You can also copy the text from History.
 
 ## Diagnostics
 
