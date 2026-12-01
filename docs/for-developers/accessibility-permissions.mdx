@@ -62,22 +62,11 @@ After resetting TCC, launch the binary directly instead of via Finder/`open`:
 
 This can bypass a Launch Services TCC re-evaluation issue.
 
-## Text injection: AX vs clipboard
+## Text injection
 
-Mumbli uses a two-tier injection strategy:
+Mumbli uses one Accessibility write when the captured field exposes writable selected text. An uncertain write result is reported as a paste error and the dictation is saved in History.
 
-| Method | How it works | When it's used |
-|--------|-------------|----------------|
-| **Accessibility API** | Sets `kAXSelectedTextAttribute` on the focused element | Most GUI apps (VS Code, browsers, text editors) |
-| **Clipboard fallback** | Copies text to pasteboard + simulates Cmd+V | Terminal emulators, apps where AX writes silently fail |
-
-### Terminal apps (Terminal.app, CMuX, iTerm2, etc.)
-
-Terminal emulators expose `AXTextArea` elements where the AX API returns `.success` but the write is silently ignored (terminals read from stdin, not the accessibility layer). Mumbli detects this by:
-
-1. Checking `AXUIElementIsAttributeSettable(kAXSelectedTextAttribute)` at capture time
-2. If not settable, skipping AX and going straight to clipboard paste
-3. If settable, verifying the write by reading the value back
+For other fields, Mumbli sends one Command‑V and leaves the dictation on the clipboard. If the field is readable, Mumbli checks for the expected edit before starting another queued paste. Once it observes the edit, later typing does not affect that confirmation. If the edit cannot be confirmed and the clipboard still holds the previous dictation, you can copy the new dictation from History.
 
 ## Diagnostics
 
@@ -89,6 +78,4 @@ Check the log at:
 Key log lines to look for:
 - `CGEvent tap created successfully` — permissions working
 - `CGEvent tap failed` — permissions not granted
-- `No focused element (error: -25211)` — TCC verification failed
-- `Skipping AX injection — selectedText not settable` — correct terminal behavior
-- `Set selected text returned success but verification failed` — AX false positive caught
+- `Posted Cmd+V` — Mumbli sent the paste shortcut to the target app

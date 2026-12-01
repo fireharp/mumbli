@@ -133,38 +133,38 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         if args.contains("--test-inject") {
             NSLog("[AppDelegate] --test-inject: will inject test text in 3s (no mic, no API)")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(3))
                 guard let self = self else { return }
                 let target = TextInjector.captureFocusedTarget()
                 NSLog("[AppDelegate] --test-inject: captured target = %@", target?.description ?? "nil")
-                let result = self.textInjector.inject(text: "Hello from Mumbli!", target: target)
+                let result = await self.textInjector.inject(text: "Hello from Mumbli!", target: target)
                 NSLog("[AppDelegate] --test-inject: result = %@", "\(result)")
             }
         }
 
         if args.contains("--test-full") {
             NSLog("[AppDelegate] --test-full: simulating full flow in 3s (no mic, no API)")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(3))
                 guard let self = self else { return }
                 let target = TextInjector.captureFocusedTarget()
                 NSLog("[AppDelegate] --test-full: captured target = %@", target?.description ?? "nil")
                 self.overlayController.show()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                    guard let self = self else { return }
-                    let testText = "Test dictation text"
-                    let result = self.textInjector.inject(text: testText, target: target)
-                    NSLog("[AppDelegate] --test-full: inject result = %@", "\(result)")
-                    self.historyManager.addEntry(text: testText)
-                    NSLog("[AppDelegate] --test-full: saved to history")
-                    ProofOfUseFacade.shared.recordDictation(.init(
-                        engine: "test",
-                        mode: "hold",
-                        audioDurationSec: 1.0,
-                        polished: false
-                    ))
-                    NSLog("[AppDelegate] --test-full: proof receipt queued")
-                    self.overlayController.dismiss(afterDelay: 0.3)
-                }
+                try? await Task.sleep(for: .seconds(1))
+                let testText = "Test dictation text"
+                let result = await self.textInjector.inject(text: testText, target: target)
+                NSLog("[AppDelegate] --test-full: inject result = %@", "\(result)")
+                self.historyManager.addEntry(text: testText)
+                NSLog("[AppDelegate] --test-full: saved to history")
+                ProofOfUseFacade.shared.recordDictation(.init(
+                    engine: "test",
+                    mode: "hold",
+                    audioDurationSec: 1.0,
+                    polished: false
+                ))
+                NSLog("[AppDelegate] --test-full: proof receipt queued")
+                self.overlayController.dismiss(afterDelay: 0.3)
             }
         }
 
@@ -772,12 +772,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 // Log state just before injection
                 let preInjectFrontApp = NSWorkspace.shared.frontmostApplication
                 log.log("[Dictation] Pre-inject frontmost app: \(preInjectFrontApp?.bundleIdentifier ?? "nil") pid=\(preInjectFrontApp?.processIdentifier ?? -1)")
-                log.log("[Dictation] Captured target still valid? element=\(capturedTarget != nil)")
+                log.log("[Dictation] Captured target app available=\(capturedTarget != nil)")
 
                 // Step 3: Inject into the pre-captured target and save
                 log.log("[Dictation] Calling textInjector.inject()")
                 timer.mark("inject_start")
-                let result = textInjector.inject(text: finalText, target: capturedTarget)
+                let result = await textInjector.inject(text: finalText, target: capturedTarget)
                 timer.mark("inject_end")
                 log.log("[Dictation] TextInjector result: \(result)")
 
@@ -814,6 +814,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 // to this point.
                 if !UserDefaults.standard.bool(forKey: "debugSaveRecordings") {
                     RecordingManager.shared.deleteRecording(named: recordingFilename)
+                }
+
+                if case .failed(let reason) = result {
+                    if latestCaptureID == attempt.id {
+                        overlayController.showError(message: reason, label: "Paste failed")
+                    }
+                    return
                 }
 
                 NotificationCenter.default.post(

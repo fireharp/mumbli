@@ -1,283 +1,194 @@
 import Cocoa
 import ApplicationServices
+import CoreGraphics
 
-/// Injects text into the currently focused text field.
-/// Primary: Accessibility API (AXUIElement) to insert at cursor.
-/// Fallback: NSPasteboard + simulated Cmd+V via CGEvent.
+/// Selects one delivery method for each dictation before editing the target.
+@MainActor
 final class TextInjector {
-
     private let log = FileLogger.shared
+    private var queuedInsertion: Task<InjectionResult, Never>?
+    private var pendingPaste: PendingPaste?
 
     enum InjectionResult {
         case accessibilityAPI
-        case clipboardFallback
+        case clipboardPaste
         case failed(String)
     }
 
-    /// Snapshot of the target text field and app captured at dictation start,
-    /// before async transcription/polishing shifts focus.
     struct CapturedTarget {
-        let element: AXUIElement
-        let appBundleID: String?
-        let appPID: pid_t?
-        let selectedTextSettable: Bool
+        let app: NSRunningApplication
+        let element: AXUIElement?
 
         var description: String {
-            "CapturedTarget(app=\(appBundleID ?? "nil"), pid=\(appPID.map(String.init) ?? "nil"), settable=\(selectedTextSettable))"
+            "CapturedTarget(app=\(app.bundleIdentifier ?? "nil"), pid=\(app.processIdentifier))"
         }
     }
 
-    /// Capture the currently focused AXUIElement and the frontmost app.
-    /// Call this BEFORE starting any async work so the target is preserved.
+    /// Capture the target app before transcription and polishing.
     static func captureFocusedTarget() -> CapturedTarget? {
-        let systemWide = AXUIElementCreateSystemWide()
-
-        var focusedElement: AnyObject?
-        let focusResult = AXUIElementCopyAttributeValue(
-            systemWide,
-            kAXFocusedUIElementAttribute as CFString,
-            &focusedElement
-        )
-
-        guard focusResult == .success, let element = focusedElement else {
-            FileLogger.shared.log("[TextInjector] captureFocusedTarget: No focused element (error: \(focusResult.rawValue))")
-            return nil
-        }
-
-        let axElement = element as! AXUIElement
-
-        // Log element role for diagnostics
-        var role: AnyObject?
-        AXUIElementCopyAttributeValue(axElement, kAXRoleAttribute as CFString, &role)
-        FileLogger.shared.log("[TextInjector] captureFocusedTarget: element role = \((role as? String) ?? "unknown")")
-
-        // Check if the element is settable
-        var isSettable: DarwinBoolean = false
-        AXUIElementIsAttributeSettable(axElement, kAXSelectedTextAttribute as CFString, &isSettable)
-        FileLogger.shared.log("[TextInjector] captureFocusedTarget: selectedText settable = \(isSettable.boolValue)")
-
-        // Capture the frontmost app
-        let frontApp = NSWorkspace.shared.frontmostApplication
-        let bundleID = frontApp?.bundleIdentifier
-        let pid = frontApp?.processIdentifier
-        FileLogger.shared.log("[TextInjector] captureFocusedTarget: frontApp = \(bundleID ?? "nil") (pid \(pid ?? -1))")
-
-        return CapturedTarget(element: axElement, appBundleID: bundleID, appPID: pid, selectedTextSettable: isSettable.boolValue)
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        return CapturedTarget(app: app, element: focusedElement(in: app))
     }
 
-    /// Inject text into a previously captured target element. Returns which method was used.
     @discardableResult
-    func inject(text: String, target: CapturedTarget?) -> InjectionResult {
-        log.log("[TextInjector] inject(target:) called with text: \(text), target: \(target?.description ?? "nil")")
+    func inject(text: String, target: CapturedTarget?) async -> InjectionResult {
+        let target = target ?? Self.captureFocusedTarget()
+        let precedingInsertion = queuedInsertion
+        let insertion = Task {
+            _ = await precedingInsertion?.value
+            return await insertOnce(text, into: target)
+        }
+        queuedInsertion = insertion
+        return await insertion.value
+    }
 
-        // Try the captured element first
-        if let target = target {
-            if target.selectedTextSettable {
-                log.log("[TextInjector] Attempting AX injection with captured target")
-                if injectViaAccessibility(text: text, element: target.element) {
-                    log.log("[TextInjector] SUCCESS via Accessibility API (captured target)")
-                    return .accessibilityAPI
+    private func insertOnce(_ text: String, into target: CapturedTarget?) async -> InjectionResult {
+        guard let target, !target.app.isTerminated else {
+            return .failed("The target app is no longer available")
+        }
+        let app = target.app
+        if let element = target.element {
+            var writable = DarwinBoolean(false)
+            let attribute = kAXSelectedTextAttribute as CFString
+            if AXUIElementIsAttributeSettable(element, attribute, &writable) == .success, writable.boolValue {
+                let status = AXUIElementSetAttributeValue(element, attribute, text as CFString)
+                guard status == .success else {
+                    return .failed("Accessibility insertion could not be confirmed (\(status.rawValue))")
                 }
-                log.log("[TextInjector] Captured target AX injection failed, trying clipboard with app reactivation")
-            } else {
-                log.log("[TextInjector] Skipping AX injection — selectedText not settable, going straight to clipboard")
-            }
-            if injectViaClipboard(text: text, target: target) {
-                log.log("[TextInjector] SUCCESS via clipboard fallback (captured target)")
-                return .clipboardFallback
+                return .accessibilityAPI
             }
         }
 
-        // Fall through: try current focused element (legacy path)
-        log.log("[TextInjector] Captured target failed or nil, falling back to current focus")
-        return inject(text: text)
-    }
-
-    /// Inject text into the focused element. Returns which method was used.
-    @discardableResult
-    func inject(text: String) -> InjectionResult {
-        log.log("[TextInjector] inject() called with text: \(text)")
-        if injectViaAccessibility(text: text) {
-            log.log("[TextInjector] SUCCESS via Accessibility API")
-            return .accessibilityAPI
-        }
-        log.log("[TextInjector] Accessibility API failed, trying clipboard fallback")
-        if injectViaClipboard(text: text) {
-            log.log("[TextInjector] SUCCESS via clipboard fallback")
-            return .clipboardFallback
-        }
-        log.log("[TextInjector] FAILED — no method worked")
-        return .failed("No focused text field found")
-    }
-
-    /// Try inserting text via AXUIElement at the focused element's cursor position.
-    /// If `element` is provided, use it directly instead of querying the current focus.
-    private func injectViaAccessibility(text: String, element providedElement: AXUIElement? = nil) -> Bool {
-        let axElement: AXUIElement
-
-        if let provided = providedElement {
-            log.log("[TextInjector] AX: Using pre-captured element")
-            axElement = provided
-        } else {
-            let systemWide = AXUIElementCreateSystemWide()
-
-            var focusedElement: AnyObject?
-            let focusResult = AXUIElementCopyAttributeValue(
-                systemWide,
-                kAXFocusedUIElementAttribute as CFString,
-                &focusedElement
-            )
-
-            guard focusResult == .success, let element = focusedElement else {
-                log.log("[TextInjector] AX: No focused element found (error: \(focusResult.rawValue))")
-                return false
-            }
-
-            axElement = element as! AXUIElement
-            log.log("[TextInjector] AX: Found focused element")
+        guard CGPreflightPostEventAccess() else {
+            return .failed("Accessibility access is required to paste")
         }
 
-        // Log element role and pid for diagnostics
-        var role: AnyObject?
-        AXUIElementCopyAttributeValue(axElement, kAXRoleAttribute as CFString, &role)
-        var pid: pid_t = 0
-        AXUIElementGetPid(axElement, &pid)
-        log.log("[TextInjector] AX: element role=\((role as? String) ?? "unknown") pid=\(pid)")
-
-        // Try inserting at the selected text range (replaces selection or inserts at cursor)
-        var selectedRange: AnyObject?
-        let rangeResult = AXUIElementCopyAttributeValue(
-            axElement,
-            kAXSelectedTextRangeAttribute as CFString,
-            &selectedRange
-        )
-
-        if rangeResult == .success {
-            log.log("[TextInjector] AX: Has selected text range, setting selected text")
-            let setResult = AXUIElementSetAttributeValue(
-                axElement,
-                kAXSelectedTextAttribute as CFString,
-                text as CFTypeRef
-            )
-            if setResult == .success {
-                // Verify the write actually took effect — some apps report success but ignore the write
-                var verifyValue: AnyObject?
-                let verifyResult = AXUIElementCopyAttributeValue(
-                    axElement,
-                    kAXValueAttribute as CFString,
-                    &verifyValue
-                )
-                if verifyResult == .success, let currentValue = verifyValue as? String, currentValue.contains(text) {
-                    log.log("[TextInjector] AX: Set selected text succeeded (verified)")
-                    return true
-                }
-                log.log("[TextInjector] AX: Set selected text returned success but verification failed — text not found in element value, falling through")
-            } else {
-                log.log("[TextInjector] AX: Set selected text failed (error: \(setResult.rawValue))")
-            }
-        } else {
-            log.log("[TextInjector] AX: No selected text range (error: \(rangeResult.rawValue))")
-        }
-
-        // Fallback: try setting the entire value (appending)
-        var currentValue: AnyObject?
-        let valueResult = AXUIElementCopyAttributeValue(
-            axElement,
-            kAXValueAttribute as CFString,
-            &currentValue
-        )
-
-        if valueResult == .success, let current = currentValue as? String {
-            let newValue = current + text
-            log.log("[TextInjector] AX: Appending to existing value (len \(current.count) -> \(newValue.count))")
-            let setResult = AXUIElementSetAttributeValue(
-                axElement,
-                kAXValueAttribute as CFString,
-                newValue as CFTypeRef
-            )
-            if setResult == .success {
-                // Verify the write actually took effect
-                var verifyValue: AnyObject?
-                let verifyResult = AXUIElementCopyAttributeValue(
-                    axElement,
-                    kAXValueAttribute as CFString,
-                    &verifyValue
-                )
-                if verifyResult == .success, let verified = verifyValue as? String, verified.contains(text) {
-                    log.log("[TextInjector] AX: Set full value succeeded (verified)")
-                    return true
-                }
-                log.log("[TextInjector] AX: Set full value returned success but verification failed, falling through")
-            } else {
-                log.log("[TextInjector] AX: Set full value failed (error: \(setResult.rawValue))")
-            }
-            return false
-        }
-
-        log.log("[TextInjector] AX: Could not get current value (error: \(valueResult.rawValue))")
-        return false
-    }
-
-    /// Fallback: copy text to pasteboard and simulate Cmd+V.
-    /// If a captured target is provided, re-activate the original app before pasting.
-    private func injectViaClipboard(text: String, target: CapturedTarget? = nil) -> Bool {
-        log.log("[TextInjector] Clipboard: Starting clipboard fallback")
-
-        // Re-activate the original app if we have a captured target
-        if let target = target, let pid = target.appPID {
-            if let app = NSRunningApplication(processIdentifier: pid) {
-                log.log("[TextInjector] Clipboard: Re-activating app \(target.appBundleID ?? "nil") (pid \(pid))")
-                app.activate(options: [.activateIgnoringOtherApps])
-                // Brief pause to let the app come to front
-                Thread.sleep(forTimeInterval: 0.1)
-                log.log("[TextInjector] Clipboard: App re-activated, isActive=\(app.isActive)")
-            } else {
-                log.log("[TextInjector] Clipboard: Could not find running app for pid \(pid)")
-            }
-        }
-
-        // Save current pasteboard contents
-        let pasteboard = NSPasteboard.general
-        let previousContents = pasteboard.string(forType: .string)
-
-        // Set our text
-        pasteboard.clearContents()
-        let setOk = pasteboard.setString(text, forType: .string)
-        log.log("[TextInjector] Clipboard: Set pasteboard string = \(setOk)")
-
-        // Simulate Cmd+V
-        let success = simulateCmdV()
-        log.log("[TextInjector] Clipboard: simulateCmdV = \(success)")
-
-        // Restore previous pasteboard contents after a short delay
-        if let previous = previousContents {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                pasteboard.clearContents()
-                pasteboard.setString(previous, forType: .string)
-            }
-        }
-
-        return success
-    }
-
-    /// Simulate a Cmd+V keypress using CGEvent.
-    private func simulateCmdV() -> Bool {
         let source = CGEventSource(stateID: .hidSystemState)
-
-        // Key code for 'V' is 9
+        // The virtual key code for V is 9.
         guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else {
-            log.log("[TextInjector] Clipboard: Failed to create CGEvent for Cmd+V")
-            return false
+            return .failed("Could not create the paste shortcut")
         }
-
         keyDown.flags = .maskCommand
         keyUp.flags = .maskCommand
 
-        keyDown.post(tap: .cghidEventTap)
-        keyUp.post(tap: .cghidEventTap)
-        log.log("[TextInjector] Clipboard: Posted Cmd+V key events")
+        if !app.isActive {
+            app.activate(options: [.activateIgnoringOtherApps])
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard app.isActive else {
+            return .failed("Could not activate the target app")
+        }
+        let focusedElement = Self.focusedElement(in: app)
+        if let element = target.element, let focusedElement, !CFEqual(element, focusedElement) {
+            return .failed("The focused field changed before the paste")
+        }
 
-        return true
+        let pasteboard = NSPasteboard.general
+        let initialCount = pasteboard.changeCount
+        // A second fallback could replace a transcript before the first app reads it.
+        if let pendingPaste, pendingPaste.changeCount == initialCount,
+           !pendingPaste.insertionObserved {
+            return .failed("Previous paste is unconfirmed. The new dictation is saved in History.")
+        }
+        let expectedEdit = focusedElement.flatMap { ExpectedEdit(element: $0, inserting: text) }
+        guard let previousItems = clipboardSnapshot(pasteboard) else {
+            return .failed("Could not preserve the clipboard contents")
+        }
+        guard pasteboard.changeCount == initialCount else {
+            return .failed("The clipboard changed during paste setup")
+        }
+
+        let clearedCount = pasteboard.clearContents()
+        guard pasteboard.setString(text, forType: .string) else {
+            if pasteboard.changeCount == clearedCount && !previousItems.isEmpty {
+                pasteboard.writeObjects(previousItems)
+            }
+            return .failed("Could not write the dictation to the clipboard")
+        }
+
+        guard pasteboard.changeCount == clearedCount else {
+            return .failed("The clipboard changed during paste setup")
+        }
+        let paste = PendingPaste(changeCount: clearedCount, expectedEdit: expectedEdit)
+        pendingPaste = paste
+        keyDown.postToPid(app.processIdentifier)
+        keyUp.postToPid(app.processIdentifier)
+        log.log("[TextInjector] Posted Cmd+V to \(app.bundleIdentifier ?? "unknown")")
+
+        await observePaste(paste, on: pasteboard)
+        return .clipboardPaste
+    }
+
+    private func observePaste(_ paste: PendingPaste, on pasteboard: NSPasteboard) async {
+        guard paste.expectedEdit != nil else { return }
+        let deadline = ContinuousClock.now + .seconds(1)
+        repeat {
+            if pasteboard.changeCount != paste.changeCount || paste.insertionObserved {
+                pendingPaste = nil
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        } while ContinuousClock.now < deadline && !Task.isCancelled
+    }
+
+    private static func focusedElement(in app: NSRunningApplication) -> AXUIElement? {
+        let application = AXUIElementCreateApplication(app.processIdentifier)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    private struct PendingPaste {
+        let changeCount: Int
+        let expectedEdit: ExpectedEdit?
+
+        var insertionObserved: Bool { expectedEdit?.isVisible == true }
+    }
+
+    /// Recognize an exact edit before reusing a clipboard that still holds an earlier paste.
+    private struct ExpectedEdit {
+        let element: AXUIElement
+        let valueAfterPaste: String
+
+        init?(element: AXUIElement, inserting text: String) {
+            guard let value = Self.textValue(of: element) else { return nil }
+            let original = value as NSString
+            var selection: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &selection) == .success,
+                  let selection, CFGetTypeID(selection) == AXValueGetTypeID() else { return nil }
+            var range = CFRange()
+            guard AXValueGetValue(selection as! AXValue, .cfRange, &range),
+                  range.location >= 0, range.location <= original.length,
+                  range.length >= 0, range.length <= original.length - range.location else { return nil }
+            let updated = original.replacingCharacters(in: NSRange(location: range.location, length: range.length), with: text)
+            guard updated != value else { return nil }
+            self.element = element
+            self.valueAfterPaste = updated
+        }
+
+        var isVisible: Bool { Self.textValue(of: element) == valueAfterPaste }
+
+        private static func textValue(of element: AXUIElement) -> String? {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success else { return nil }
+            return value as? String
+        }
+    }
+
+    private func clipboardSnapshot(_ pasteboard: NSPasteboard) -> [NSPasteboardItem]? {
+        guard let items = pasteboard.pasteboardItems else { return nil }
+        var snapshot: [NSPasteboardItem] = []
+        for item in items {
+            let types = item.types
+            guard !types.isEmpty else { return nil }
+            let copy = NSPasteboardItem()
+            for type in types {
+                guard let data = item.data(forType: type), copy.setData(data, forType: type) else { return nil }
+            }
+            snapshot.append(copy)
+        }
+        return snapshot
     }
 }
