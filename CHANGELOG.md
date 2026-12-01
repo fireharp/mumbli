@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.3](https://github.com/fireharp/mumbli/compare/v0.7.2...v0.7.3) (2026-12-01)
+
+
+### Bug Fixes
+
+* embed the proof-of-use grant for 0.7.3 ([#46](https://github.com/fireharp/mumbli/issues/46)) ([03e1efa](https://github.com/fireharp/mumbli/commit/03e1efa1824c5a3471b9a724e5c1a1113f4d5591))
+* prevent silent microphone capture failures ([#44](https://github.com/fireharp/mumbli/issues/44)) ([105b3d0](https://github.com/fireharp/mumbli/commit/105b3d0e44e5c25212b3ff311e76d1a9d6479556))
+
 ## [0.7.2](https://github.com/fireharp/mumbli/compare/v0.7.1...v0.7.2) (2026-08-24)
 
 
