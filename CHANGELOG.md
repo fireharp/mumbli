@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.6](https://github.com/fireharp/mumbli/compare/v0.7.5...v0.7.6) (2026-12-01)
+
+
+### Bug Fixes
+
+* deliver dictations with a single paste shortcut ([#50](https://github.com/fireharp/mumbli/issues/50)) ([b4094ee](https://github.com/fireharp/mumbli/commit/b4094ee394229c22490f7975881f89a19e0ac94c))
+
 ## [0.7.5](https://github.com/fireharp/mumbli/compare/v0.7.4...v0.7.5) (2026-12-01)
 
 
