@@ -123,7 +123,7 @@ MumbliApp/
 ├── Core/
 │   ├── HotkeyManager.swift      # Fn key detection (NSEvent monitors + CGEvent tap)
 │   ├── AudioCaptureManager.swift # Microphone capture
-│   ├── TextInjector.swift        # Cursor text injection via clipboard paste
+│   ├── TextInjector.swift        # Cursor text insertion
 │   ├── FileLogger.swift          # Debug logging
 │   ├── PipelineTimer.swift       # Pipeline latency measurement
 │   ├── AppVersion.swift          # Real version & commit for Settings > About
