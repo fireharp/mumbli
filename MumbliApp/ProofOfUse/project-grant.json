@@ -1,13 +1,13 @@
 {
   "type": "project-grant:v1",
-  "grant_id": "github.com/fireharp/mumbli/0.7.2+acb159db",
+  "grant_id": "github.com/fireharp/mumbli/0.7.3+838b3160",
   "project_id": "github.com/fireharp/mumbli",
-  "epoch": "2026-08",
-  "release": "0.7.2",
+  "epoch": "2026-12",
+  "release": "0.7.3",
   "authorized_app": {
     "bundle_id": "com.mumbli.app",
     "team_id": "667MZXVYD7"
   },
-  "issued_at": "2026-08-24T10:32:09Z",
-  "issuer_signature": "P3YjmvIgIhZIiw2ItDRLKiwfdbJCAf0yngzvuM89HnjWaojlK8yJItKeUg-7CN72mI4028ghQo7vOOaLPDBiCQ"
+  "issued_at": "2026-12-01T10:15:09Z",
+  "issuer_signature": "zf5vYXvRh6Os8XLr970hFBwV-zz_c-c-6miC9dH6d1KENJtLTWFnuqUrz176HpTGPWsXVoGEAY5CKuovH7cpBQ"
 }
