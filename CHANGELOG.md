@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.4](https://github.com/fireharp/mumbli/compare/v0.7.3...v0.7.4) (2026-12-01)
+
+
+### Bug Fixes
+
+* paste each dictation once across apps ([#43](https://github.com/fireharp/mumbli/issues/43)) ([fa9abf6](https://github.com/fireharp/mumbli/commit/fa9abf6fd1b26fea5ef49d01112aca784132f696))
+
 ## [0.7.3](https://github.com/fireharp/mumbli/compare/v0.7.2...v0.7.3) (2026-12-01)
 
 
