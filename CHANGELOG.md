@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.5](https://github.com/fireharp/mumbli/compare/v0.7.4...v0.7.5) (2026-12-01)
+
+
+### Bug Fixes
+
+* embed the proof-of-use grant for 0.7.5 ([#48](https://github.com/fireharp/mumbli/issues/48)) ([36883d8](https://github.com/fireharp/mumbli/commit/36883d80861e87012a464219c9e4b0e5bab04fe0))
+
 ## [0.7.4](https://github.com/fireharp/mumbli/compare/v0.7.3...v0.7.4) (2026-12-01)
 
 
