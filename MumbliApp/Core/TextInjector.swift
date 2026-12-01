@@ -110,12 +110,26 @@ final class TextInjector {
         guard pasteboard.changeCount == clearedCount else {
             return .failed("The clipboard changed during paste setup")
         }
-        pendingPaste = PendingPaste(changeCount: clearedCount, expectedEdit: expectedEdit)
+        let paste = PendingPaste(changeCount: clearedCount, expectedEdit: expectedEdit)
+        pendingPaste = paste
         keyDown.postToPid(app.processIdentifier)
         keyUp.postToPid(app.processIdentifier)
         log.log("[TextInjector] Posted Cmd+V to \(app.bundleIdentifier ?? "unknown")")
 
+        await observePaste(paste, on: pasteboard)
         return .clipboardPaste
+    }
+
+    private func observePaste(_ paste: PendingPaste, on pasteboard: NSPasteboard) async {
+        guard paste.expectedEdit != nil else { return }
+        let deadline = ContinuousClock.now + .seconds(1)
+        repeat {
+            if pasteboard.changeCount != paste.changeCount || paste.insertionObserved {
+                pendingPaste = nil
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        } while ContinuousClock.now < deadline && !Task.isCancelled
     }
 
     private static func focusedElement(in app: NSRunningApplication) -> AXUIElement? {
