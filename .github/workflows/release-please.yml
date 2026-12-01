@@ -161,7 +161,7 @@ jobs:
         run: |
           APP=build/Mumbli.app
           EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Contents/Info.plist")
-          lipo -verify_arch arm64 x86_64 "$APP/Contents/MacOS/$EXECUTABLE"
+          lipo "$APP/Contents/MacOS/$EXECUTABLE" -verify_arch arm64 x86_64
 
       - name: Sign app
         env:
