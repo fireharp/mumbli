@@ -77,7 +77,7 @@ MumbliApp/
 ### Key design decisions
 
 - **NSEvent + CGEvent tap for the Fn key** — AppKit has no hotkey API for Fn. `HotkeyManager` uses global/local NSEvent monitors plus a CGEvent tap (both run under the Accessibility permission) to detect it.
-- **Text injection** — `TextInjector` uses one Accessibility write or one clipboard paste. Clipboard paste leaves the dictation available for the receiving app.
+- **Text injection** — `TextInjector` sends one Cmd+V to the captured target and leaves the dictation on the clipboard.
 - **No WebSocket** — The app calls STT and LLM APIs directly via `URLSession`. No backend server needed.
 - **Protocol-based services** — STT and polishing services conform to protocols, making engine switching trivial.
 

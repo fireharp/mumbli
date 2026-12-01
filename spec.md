@@ -131,7 +131,7 @@ Both modes are always available. No configuration needed.
 
 ### 5.3 Edge Cases
 - **No text field focused**: Still transcribe, save to history, copy to clipboard
-- **App loses focus during dictation**: Continue transcription, inject when done (or clipboard fallback)
+- **App loses focus during dictation**: Continue transcription and reactivate the captured app before pasting
 - **Microphone unavailable**: Show error in overlay, prompt to check System Settings
 - **Network failure mid-dictation**: Cache audio locally, retry when connection restored (or show error)
 - **Very long dictation**: No hard limit, but consider chunking polishing requests to avoid LLM timeouts
@@ -231,7 +231,7 @@ Both modes are always available. No configuration needed.
 | **OverlayController** | Floating NSWindow near active text field; always-on-top, shows listening indicator (waveform/pulsing dot) only |
 | **AudioCaptureManager** | Microphone access via AVFoundation, audio stream buffering, configurable audio format (PCM/Opus) |
 | **TranscriptionClient** | WebSocket connection to backend, sends audio chunks, receives final polished text |
-| **TextInjector** | Inserts text at cursor via Accessibility API (`AXUIElement`). Fallback: clipboard + simulated Cmd+V |
+| **TextInjector** | Checks the captured target and posts one Cmd+V with the dictated text on the clipboard |
 | **HotkeyManager** | Fn key monitoring: detects hold vs double-tap, manages activation/deactivation |
 | **HistoryManager** | Stores dictation entries locally (text + timestamp), provides list for menu bar, handles copy-to-clipboard |
 | **MenuBarController** | NSStatusItem setup, dropdown menu with history list, settings, quit |
@@ -272,9 +272,9 @@ HANDS-FREE MODE active:
    - `OverlayController` dismisses overlay
 
 #### 8.5 Text Injection Strategy
-1. **Primary**: Use `AXUIElement` to find focused element, set `AXValue` or insert at `AXSelectedTextRange`
-2. **Fallback**: Copy text to `NSPasteboard`, simulate `Cmd+V` keypress via `CGEvent`
-3. Detection: try AX first, if element doesn't support `AXValue`, use clipboard fallback
+1. Use Accessibility to capture the focused element and check it before pasting.
+2. Copy the text to `NSPasteboard` and post one Cmd+V to the target app via `CGEvent`.
+3. Give the app up to one second to read the clipboard before a queued paste replaces it.
 
 #### 8.6 Permissions Required
 - **Microphone**: `NSMicrophoneUsageDescription` in Info.plist
