@@ -17,16 +17,29 @@ final class TextInjector {
     struct CapturedTarget {
         let app: NSRunningApplication
         let element: AXUIElement?
+        let hadFocusWithoutActivation: Bool
 
         var description: String {
             "CapturedTarget(app=\(app.bundleIdentifier ?? "nil"), pid=\(app.processIdentifier))"
         }
     }
 
-    /// Capture the target app before transcription and polishing.
+    /// Capture keyboard focus before transcription and polishing.
     static func captureFocusedTarget() -> CapturedTarget? {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
-        return CapturedTarget(app: app, element: focusedElement(in: app))
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        // A launcher panel can own keyboard focus while another app stays active.
+        if let element = focusedElement(in: AXUIElementCreateSystemWide()) {
+            var pid: pid_t = 0
+            if AXUIElementGetPid(element, &pid) == .success,
+               let app = NSRunningApplication(processIdentifier: pid) {
+                return CapturedTarget(app: app, element: element,
+                                      hadFocusWithoutActivation: pid != frontmost?.processIdentifier)
+            }
+        }
+        guard let frontmost else { return nil }
+        let application = AXUIElementCreateApplication(frontmost.processIdentifier)
+        return CapturedTarget(app: frontmost, element: focusedElement(in: application),
+                              hadFocusWithoutActivation: false)
     }
 
     @discardableResult
@@ -60,16 +73,26 @@ final class TextInjector {
         keyDown.flags = .maskCommand
         keyUp.flags = .maskCommand
 
-        if !app.isActive {
-            app.activate(options: [.activateIgnoringOtherApps])
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        guard app.isActive else {
-            return .failed("Could not activate the target app")
-        }
-        let focusedElement = Self.focusedElement(in: app)
-        if let element = target.element, let focusedElement, !CFEqual(element, focusedElement) {
-            return .failed("The focused field changed before the paste")
+        let focusedElement: AXUIElement?
+        if target.hadFocusWithoutActivation {
+            guard let element = target.element,
+                  let current = Self.focusedElement(in: AXUIElementCreateSystemWide()),
+                  CFEqual(element, current) else {
+                return .failed("The focused field changed before the paste")
+            }
+            focusedElement = current
+        } else {
+            if !app.isActive {
+                app.activate(options: [.activateIgnoringOtherApps])
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard app.isActive else {
+                return .failed("Could not activate the target app")
+            }
+            focusedElement = Self.focusedElement(in: AXUIElementCreateApplication(app.processIdentifier))
+            if let element = target.element, let focusedElement, !CFEqual(element, focusedElement) {
+                return .failed("The focused field changed before the paste")
+            }
         }
 
         let pasteboard = NSPasteboard.general
@@ -109,10 +132,9 @@ final class TextInjector {
         return .clipboardPaste
     }
 
-    private static func focusedElement(in app: NSRunningApplication) -> AXUIElement? {
-        let application = AXUIElementCreateApplication(app.processIdentifier)
+    private static func focusedElement(in scope: AXUIElement) -> AXUIElement? {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &value) == .success,
+        guard AXUIElementCopyAttributeValue(scope, kAXFocusedUIElementAttribute as CFString, &value) == .success,
               let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
     }
