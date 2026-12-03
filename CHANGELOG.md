@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.7](https://github.com/fireharp/mumbli/compare/v0.7.6...v0.7.7) (2026-12-03)
+
+
+### Bug Fixes
+
+* route dictation to the keyboard-focused field ([#52](https://github.com/fireharp/mumbli/issues/52)) ([91bbd89](https://github.com/fireharp/mumbli/commit/91bbd8990ec9ec354adeeee3cc5600fade2652cc))
+
 ## [0.7.6](https://github.com/fireharp/mumbli/compare/v0.7.5...v0.7.6) (2026-12-01)
 
 
