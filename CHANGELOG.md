@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/fireharp/mumbli/compare/v0.7.7...v0.8.0) (2026-12-06)
+
+
+### Features
+
+* add Azure MAI batch and streaming dictation ([#59](https://github.com/fireharp/mumbli/issues/59)) ([597b53a](https://github.com/fireharp/mumbli/commit/597b53a3101f75421ac1059cf779c5d6b49fc6cd))
+
 ## [0.7.7](https://github.com/fireharp/mumbli/compare/v0.7.6...v0.7.7) (2026-12-03)
 
 
