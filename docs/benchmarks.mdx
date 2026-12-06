@@ -1,17 +1,51 @@
 ---
 title: "Benchmarks — Mumbli STT Providers"
-description: "Current latency, quality, and cost benchmarks for Mumbli's speech-to-text providers: ElevenLabs, Groq, and Deepgram."
+description: "Speech recognition accuracy and latency for Microsoft MAI Transcribe, plus Mumbli provider benchmarks for ElevenLabs, Groq, and Deepgram."
 "og:title": "Benchmarks — Mumbli STT Providers"
-"og:description": "Tested STT latency and quality across providers. ElevenLabs wins quality; Groq wins latency; Deepgram is a reliable middle option."
+"og:description": "Word error rate, blind listening results, and time to final text for Microsoft's batch and streaming transcription models."
 ---
 
 # Benchmarks
 
-Current provider results for Mumbli's speech-to-text engines.
+Measurements of speech recognition accuracy and latency on Mumbli dictations and public speech recordings.
 
-*Last updated: August 18, 2026 (STT latency and quality results are from the June 3, 2026 run)*
+*Updated December 6, 2026.*
 
-## TL;DR
+## Microsoft MAI transcription benchmark
+
+On December 6, 2026, we tested MAI Transcribe 2.5 and MAI Transcribe 2 Streaming directly on Azure in Sweden Central. We used the same 50 saved Mumbli dictations as the June benchmark for timing and blind listening. We also measured word error rate on 50 public English audiobook clips with reference transcripts.
+
+### Accuracy
+
+Word error rate (WER) counts substitutions, insertions and deletions per reference word. Lower is better. The counts in parentheses are word edits divided by reference words.
+
+| LibriSpeech sample | MAI Transcribe 2.5 | MAI Transcribe 2 Streaming |
+|---|---:|---:|
+| Test-clean, 25 speakers | 0.93% (5/537) | 1.30% (7/537) |
+| Test-other, 25 speakers | 2.78% (12/431) | 3.02% (13/431) |
+| **Combined, 50 speakers** | **1.76% (17/968)** | **2.07% (20/968)** |
+
+The streaming-minus-batch WER difference was +0.31 percentage points (95% paired bootstrap interval -0.43 to +1.08). This sample leaves the accuracy ranking uncertain. We resampled speakers within each test split 10,000 times.
+
+Each speaker contributed one clip. Both models completed all 50 clips. We compared words after normalizing Unicode, case and punctuation. We kept internal apostrophes and scored numerals as written. The 50-clip sample covers 6m 16s of read English. [LibriSpeech dataset](https://www.openslr.org/12/) · [Selected recording IDs](https://github.com/fireharp/mumbli/blob/main/benchmarks/mai-librispeech-50.tsv)
+
+**Accuracy on Mumbli dictation.** Our audio judge listened to each recording and compared two anonymously labeled transcripts. It preferred MAI 2.5 on **21** clips and Streaming on **17**, with **12 ties**. Of those ties, 11 pairs had identical output. We counted identical outputs as ties and balanced the A/B order. These are preferences from one valid `gpt-audio` judgment per clip. The dictations have no human reference transcript.
+
+### Latency and full time
+
+We replayed 14m 57s of Mumbli dictation, ranging from 0.9s to 90.7s per clip. Each cell shows **median / p95** across clips.
+
+| Time measured | MAI Transcribe 2.5 | MAI Transcribe 2 Streaming |
+|---|---:|---:|
+| First audio sent to first partial text | Final transcript only | 3.09 s / 4.19 s |
+| End of recording to final response | 1,464 ms / 2,171 ms | 114 ms / 228 ms |
+| Full dictation to final response | 15.19 s / 50.39 s | 14.40 s / 49.57 s |
+
+Batch returned text for **47/50** clips and Streaming for **46/50**. Both completed all 50 requests. Streaming produced intermediate text on 46/50 clips. On 45/50, the first words arrived before recording ended. The first-partial figures cover only clips with a partial response.
+
+For batch, we timed a fresh HTTPS request from upload through final response, including connection setup. Full batch time adds each clip’s recording duration to its request time. For streaming, we opened a fresh WebSocket per clip, waited for session setup, sent 20 ms audio frames at speaking speed, and timed the final response after commit. Full streaming time includes setup and replay. Across all clips, full times summed to **16m 09s batch** and **15m 34s streaming**. These measurements cover transcription through Azure and exclude local decoding, text polishing and paste.
+
+## Shipping engine recommendations from June 2026
 
 | Need | Pick | Why |
 |---|---|---|
@@ -22,7 +56,7 @@ Current provider results for Mumbli's speech-to-text engines.
 
 Pricing was checked on June 3, 2026 from the official [Groq pricing](https://groq.com/pricing), [ElevenLabs API pricing](https://elevenlabs.io/pricing/api?price.section=speech_to_text), and [Deepgram pricing](https://deepgram.com/pricing) pages. Provider pricing changes; use the latency and quality results below as the durable part of the benchmark.
 
-## Current STT benchmark
+## June 2026 provider comparison
 
 We benchmarked the latest 50 saved Mumbli recordings: 896 seconds of real dictation, ranging from 0.9s to 90.7s per clip.
 
@@ -66,13 +100,13 @@ Raw data is retained locally in `benchmarks/results/raw.json` for rejudging. It 
 | Connection pre-warming | -150ms on first call |
 | Audio compression (Opus) | -100-700ms on slow connections |
 
-## Methodology
+## June 2026 methodology
 
 - Python benchmark harnesses (`benchmarks/bench.py`, `benchmarks/interfaze_groq_bench.py`) using `httpx` async HTTP client
 - WAV recordings captured via Mumbli's debug mode (the June 2026 run below; Mumbli now stores debug recordings as Opus in a `.caf` container — see [for-developers](/for-developers) — so later runs read those in place of WAV)
 - June 2026 STT comparison used 50 real recordings, 1 STT call per provider per file, and an audio-aware judge
 - Benchmark harness output is written to `benchmarks/results/`; recording-derived raw JSON is kept local
-- All benchmarks are [reproducible from source](https://github.com/fireharp/mumbli/tree/main/benchmarks)
+- The June [benchmark harnesses are available on GitHub](https://github.com/fireharp/mumbli/tree/main/benchmarks).
 
 ## Custom vocabulary accuracy
 
