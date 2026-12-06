@@ -1,0 +1,28 @@
+{
+  "type": "release-binding:v1",
+  "project_id": "github.com/fireharp/mumbli",
+  "grant_id": "github.com/fireharp/mumbli/0.8.0+a6731a17",
+  "release": "0.8.0",
+  "app": {
+    "bundle_id": "com.mumbli.app",
+    "team_id": "667MZXVYD7",
+    "cdhash": "99db5b5cf118534e38a1717ae5308b5609f32025"
+  },
+  "app_identity": "8d781072a20499208cb315e451d2dc88ca058cf35a9686f0d4184a124cfe7941",
+  "artifacts": {
+    "dmg_name": "Mumbli-0.8.0.dmg",
+    "dmg_sha256": "d32db550971baa87bbc6db4ebf7aecf5b9aac86b657400a2c8019268b26b656e"
+  },
+  "provenance": {
+    "kind": "github-attestation",
+    "repo": "fireharp/mumbli",
+    "url": "https://github.com/fireharp/mumbli/attestations",
+    "predicate_type": "https://slsa.dev/provenance/v1"
+  },
+  "source": {
+    "commit": "6f27fe19d6266eade0d2acc19d0d8cf5de928661",
+    "tag": "v0.8.0"
+  },
+  "issued_at": "2026-12-06T15:02:07Z",
+  "issuer_signature": "UIc5C6T8lR_yKQkO_QTsVwj2t7JRXjeibVvz626-vjnbjfGE0FnJE0TmHsRszGf0PiPgtqY7p-OSJiAuyOIQAQ"
+}
