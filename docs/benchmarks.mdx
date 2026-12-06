@@ -44,32 +44,32 @@ Groq averaged 8.96/10. Neither MAI model showed a clear fidelity advantage over 
 
 ### Dictation latency on 50 Mumbli recordings
 
-We compared the same 50 recordings, ranging from 0.9 to 90.7 seconds each. The Groq Whisper measurements come from Mumbli’s June 3 run with no vocabulary prompt. The MAI runs took place on December 6. Each cell gives the median / p95 across clips.
+We compared the same 50 recordings. Groq Whisper’s June 3 run used no vocabulary prompt. The MAI runs took place on December 6. The fidelity scores are the three-way audio judge’s mean scores for raw transcripts.
 
-| Raw transcription timing | Groq Whisper large-v3-turbo (June) | MAI Transcribe 2.5 | MAI Transcribe 2 Streaming |
+| Transcription condition | Mean raw fidelity / 10 | After release → raw text, median | After release → raw text, p95 |
 |---|---:|---:|---:|
-| First audio sent to first partial text | Final transcript only | Final transcript only | 3.09 s / 4.19 s |
-| End of recording to raw transcript | 1,048 ms / 3,037 ms | 1,464 ms / 2,171 ms | 114 ms / 228 ms |
-| Full dictation to raw transcript | 15.00 s / 51.93 s | 15.19 s / 50.39 s | 14.40 s / 49.57 s |
+| Groq Whisper large-v3-turbo (June) | 8.96 | 1,048 ms | 3,037 ms |
+| MAI Transcribe 2.5 | 9.05 | 1,464 ms | 2,171 ms |
+| MAI Transcribe 2 Streaming | 8.92 | 114 ms | 228 ms |
 
-All three completed 50 requests. Groq returned text on all 50 clips, including 48 with word tokens after normalization. MAI 2.5 returned nonempty text on 47 clips and Streaming on 46. Streaming returned partial text on 46 clips. On 45, the first words arrived before recording ended. First-partial timing covers the 46 clips with partials.
+For file uploads, timing started with the request. MAI 2.5 opened a fresh HTTPS connection per clip. For Streaming, we sent 20 ms frames at speaking speed and measured from commit to the final transcript. All three completed 50 requests. Groq returned text on all 50 clips, including 48 with word tokens after normalization. MAI 2.5 returned nonempty text on 47 clips and Streaming on 46.
 
-For file uploads, full time adds each clip’s recording duration to its request time. MAI 2.5 opened a fresh HTTPS connection per clip. Streaming opened a fresh WebSocket, completed setup and sent 20 ms frames at speaking speed. Its full time includes setup and replay. Across all clips, full times summed to 15m 59s for Groq, 16m 09s for MAI 2.5 and 15m 34s for Streaming. These measurements end at the raw transcript and exclude local decoding, polishing and paste.
+**Partial text during recording.** Streaming returned a first partial a median of 3.09 s after the first audio frame (p95 4.19 s), among the 46 clips with partials. It arrived before release on 45 clips and after release on one.
 
 ### A 44-term custom vocabulary test
 
 One speaker read 44 custom terms in 62.26 seconds. The table shows medians across three replays. Parentheses give the range of exact-match counts when runs differed.
 
-| Transcription condition | Exact terms after polishing | After release → raw text | Groq polish only | After release → polished text | Including 62.26 s speaking |
-|---|---:|---:|---:|---:|---:|
-| Groq Fast, vocabulary prompt | 28/44 (28–40) | 0.739 s | 0.887 s | 1.626 s | 63.88 s |
-| MAI 2.5, Azure phrase list | **43/44** | 1.597 s | 0.581 s | 2.546 s | 64.80 s |
-| MAI 2.5, no transcription hints | 31/44 (29–34) | 1.903 s | 1.033 s | 2.936 s | 65.19 s |
-| MAI 2 Streaming | 16/44 (15–33) | 0.117 s | 1.436 s | **1.552 s** | **63.81 s** |
+| Transcription condition | Exact terms after polishing | After release → raw text | Groq polish only | After release → polished text |
+|---|---:|---:|---:|---:|
+| Groq Fast, vocabulary prompt | 28/44 (28–40) | 0.739 s | 0.887 s | 1.626 s |
+| MAI 2.5, Azure phrase list | **43/44** | 1.597 s | 0.581 s | 2.546 s |
+| MAI 2.5, no transcription hints | 31/44 (29–34) | 1.903 s | 1.033 s | 2.936 s |
+| MAI 2 Streaming | 16/44 (15–33) | 0.117 s | 1.436 s | **1.552 s** |
 
 MAI 2.5 with a phrase list spelled 43 terms exactly in every replay. Streaming delivered polished text fastest on this recording. All four conditions used the same vocabulary list for Groq polishing with Mumbli’s Verbatim preset and repetition guard. Groq Fast also received a Whisper vocabulary prompt. The MAI 2.5 phrase-list condition supplied the terms directly to Azure.
 
-**Reading the times.** Groq polishing began when the raw transcript arrived. The after-release total includes transcription finalization and polishing. The last column also includes the 62.26 seconds spent speaking. We added that duration to each file-upload run and measured streaming from the start of real-time replay. Each column has its own median across three runs, so adding two column medians can give a different result. Mumbli History reports polishing as a separate stage and includes local insertion in its total. The benchmark stops when the text is ready to paste.
+Timing begins when recording stops. The after-release total includes transcription finalization and Groq polishing. Each column has its own median across three runs, so adding two stage medians can give a different result. Mumbli History reports polishing separately and includes local insertion in its total. The benchmark stops when the text is ready to paste.
 
 **Raw and normalized accuracy.** Exact matches preserve spelling, capitalization and spacing. Normalized matches allow differences in case, spaces and hyphens. We counted each term once, in spoken order. This measures recall on one known list. Extra words were outside the scoring criteria.
 
