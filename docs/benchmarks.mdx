@@ -60,16 +60,16 @@ For file uploads, full time adds each clip’s recording duration to its request
 
 One speaker read 44 custom terms in 62.26 seconds. The table shows medians across three replays. Parentheses give the range of exact-match counts when runs differed.
 
-| Transcription condition | Exact terms after polishing | Stop to raw text | Stop to polished text | Full recording to polished text |
-|---|---:|---:|---:|---:|
-| Groq Fast, vocabulary prompt | 28/44 (28–40) | 0.739 s | 1.626 s | 63.88 s |
-| MAI 2.5, Azure phrase list | **43/44** | 1.597 s | 2.546 s | 64.80 s |
-| MAI 2.5, no transcription hints | 31/44 (29–34) | 1.903 s | 2.936 s | 65.19 s |
-| MAI 2 Streaming | 16/44 (15–33) | 0.117 s | **1.552 s** | **63.81 s** |
+| Transcription condition | Exact terms after polishing | After release → raw text | Groq polish only | After release → polished text | Including 62.26 s speaking |
+|---|---:|---:|---:|---:|---:|
+| Groq Fast, vocabulary prompt | 28/44 (28–40) | 0.739 s | 0.887 s | 1.626 s | 63.88 s |
+| MAI 2.5, Azure phrase list | **43/44** | 1.597 s | 0.581 s | 2.546 s | 64.80 s |
+| MAI 2.5, no transcription hints | 31/44 (29–34) | 1.903 s | 1.033 s | 2.936 s | 65.19 s |
+| MAI 2 Streaming | 16/44 (15–33) | 0.117 s | 1.436 s | **1.552 s** | **63.81 s** |
 
 MAI 2.5 with a phrase list spelled 43 terms exactly in every replay. Streaming delivered polished text fastest on this recording. All four conditions used the same vocabulary list for Groq polishing with Mumbli’s Verbatim preset and repetition guard. Groq Fast also received a Whisper vocabulary prompt. The MAI 2.5 phrase-list condition supplied the terms directly to Azure.
 
-Polishing began when the raw transcript arrived. For uploads, full time adds the recording duration to each run’s measured stop-to-polished time. For streaming, we opened the session as recording began, replayed frames at speaking speed and measured through delivery of polished text. Timings end when text is ready for paste.
+**Reading the times.** Groq polishing began when the raw transcript arrived. The after-release total includes transcription finalization and polishing. The last column also includes the 62.26 seconds spent speaking. We added that duration to each file-upload run and measured streaming from the start of real-time replay. Each column has its own median across three runs, so adding two column medians can give a different result. Mumbli History reports polishing as a separate stage and includes local insertion in its total. The benchmark stops when the text is ready to paste.
 
 **Raw and normalized accuracy.** Exact matches preserve spelling, capitalization and spacing. Normalized matches allow differences in case, spaces and hyphens. We counted each term once, in spoken order. This measures recall on one known list. Extra words were outside the scoring criteria.
 
