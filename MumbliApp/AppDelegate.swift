@@ -25,6 +25,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     // Services (direct API)
     private let sttService = ElevenLabsSTTService()
     private let groqSTTService = GroqWhisperSTTService()
+    private let maiBatchSTTService = MAIBatchSTTService()
     private let deepgramSTTService = DeepgramSTTService()
     private let polishingService = OpenAIPolishingService()
     private let groqPolishingService = GroqPolishingService()
@@ -519,15 +520,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let log = FileLogger.shared
 
+    private var azureResource: String { UserDefaults.standard.string(forKey: "azureMAIResource") ?? "" }
+    private var azureAPIKey: String { KeychainManager.shared.get(key: KeychainManager.azureMAIKey) ?? "" }
+
     private func makeMAISession() -> MAIStreamingSession {
-        MAIStreamingSession(
-            resource: UserDefaults.standard.string(forKey: "azureMAIResource") ?? "",
-            apiKey: KeychainManager.shared.get(key: KeychainManager.azureMAIKey) ?? ""
-        )
+        MAIStreamingSession(resource: azureResource, apiKey: azureAPIKey)
     }
 
     private func transcribe(audioData: Data, engine: DictationEngine) async throws -> String {
         switch engine {
+        case .maiBatch:
+            return try await maiBatchSTTService.transcribe(
+                audioData: audioData, resource: azureResource, apiKey: azureAPIKey,
+                terms: VocabularyStore.words()
+            )
         case .maiStreaming:
             // History retries replay the saved PCM through a new session.
             let stream = makeMAISession()
@@ -664,7 +670,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let recordingFilename = savedURL.lastPathComponent
         log.log("[Dictation] Saved recording: \(recordingFilename)")
 
-        let timer = attempt.stream == nil ? PipelineTimer() : releaseTimer
+        let timer = attempt.engine.usesAzure ? releaseTimer : PipelineTimer()
         let audioDurationSec = Double(capturedAudio.count) / (16000.0 * 2.0)
 
         // Reject pure silence before sending to STT (prevents hallucinations).
@@ -698,7 +704,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
                 guard !transcription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     log.log("[Dictation] Empty transcription received")
-                    if engine == .maiStreaming {
+                    if engine.usesAzure {
                         throw NSError(domain: "Mumbli.Dictation", code: 1, userInfo: [
                             NSLocalizedDescriptionKey: "Azure returned no text for this recording."
                         ])

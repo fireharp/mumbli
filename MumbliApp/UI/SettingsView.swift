@@ -33,7 +33,20 @@ struct SettingsView: View {
     @State private var azureSavedConfirm = false
     @State private var azureSaveFailed = false
 
-    private var isMAIStreaming: Bool { dictationEngine == DictationEngine.maiStreaming.rawValue }
+    private var selectedEngine: DictationEngine { DictationEngine(rawValue: dictationEngine) ?? .standard }
+
+    private var vocabularyHelp: String {
+        switch selectedEngine {
+        case .maiBatch:
+            return polishingEnabled
+                ? "MAI 2.5 uses these terms during transcription and polishing."
+                : "MAI 2.5 uses these terms during transcription."
+        case .maiStreaming:
+            return "MAI Streaming applies custom vocabulary during polishing only."
+        default:
+            return "Words that are often mistranscribed (proper nouns, technical terms)"
+        }
+    }
 
     /// Shared with HistoryEntryRow via @AppStorage so the popover updates immediately.
     @AppStorage("showEntryTelemetry") private var showEntryTelemetry = true
@@ -231,7 +244,7 @@ struct SettingsView: View {
                             )
                             .accessibilityLabel("Deepgram API Key, \(hasDeepgramKey ? "configured" : "not set")")
 
-                            if isMAIStreaming {
+                            if selectedEngine.usesAzure {
                                 Divider().opacity(0.1)
                                 azureSettings
                             }
@@ -325,7 +338,7 @@ struct SettingsView: View {
                                     Text("Model")
                                         .font(.system(size: 12))
                                         .foregroundColor(.secondary)
-                                    if isMAIStreaming {
+                                    if selectedEngine.usesAzure {
                                         Text(GroqPolishingService.model)
                                             .font(.system(size: 12))
                                     } else {
@@ -343,7 +356,7 @@ struct SettingsView: View {
                                 }
 
                                 // Custom model field
-                                if !isMAIStreaming && polishingModel == PolishingModel.other.rawValue {
+                                if !selectedEngine.usesAzure && polishingModel == PolishingModel.other.rawValue {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text("Custom model ID")
                                             .font(.system(size: 12))
@@ -363,9 +376,7 @@ struct SettingsView: View {
                     // Custom Vocabulary section
                     SettingsSection(title: "Custom Vocabulary", icon: "text.book.closed") {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(isMAIStreaming
-                                 ? "MAI Streaming applies custom vocabulary during polishing only."
-                                 : "Words that are often mistranscribed (proper nouns, technical terms)")
+                            Text(vocabularyHelp)
                                 .font(.system(size: 11))
                                 .foregroundColor(.secondary)
 
@@ -762,15 +773,14 @@ struct SettingsView: View {
     }
 
     private var selectedEngineMissingRequirements: Bool {
-        let engine = DictationEngine(rawValue: dictationEngine) ?? .standard
-        let needsOpenAI = polishingEnabled && !engine.usesGroqPolish
+        let needsOpenAI = polishingEnabled && !selectedEngine.usesGroqPolish
 
-        switch engine {
+        switch selectedEngine {
         case .standard:
             return !hasElevenLabsKey || (needsOpenAI && !hasOpenAIKey)
         case .fast:
             return !hasGroqKey
-        case .maiStreaming:
+        case .maiBatch, .maiStreaming:
             return azureMAIResource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || azureMasked.isEmpty || (polishingEnabled && !hasGroqKey)
         case .deepgram:

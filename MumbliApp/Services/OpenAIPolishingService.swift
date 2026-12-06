@@ -7,14 +7,18 @@ enum DictationEngine: String, CaseIterable, Identifiable {
     case fast = "fast"
     case deepgram = "deepgram"
 
+    case maiBatch = "maiBatch"
     case maiStreaming = "maiStreaming"
 
     var id: String { rawValue }
+
+    var usesAzure: Bool { self == .maiBatch || self == .maiStreaming }
 
     var displayName: String {
         switch self {
         case .standard: return "Standard"
         case .fast: return "Fast"
+        case .maiBatch: return "MAI 2.5"
         case .maiStreaming: return "MAI Streaming"
         case .deepgram: return "Deepgram"
         }
@@ -24,6 +28,7 @@ enum DictationEngine: String, CaseIterable, Identifiable {
         switch self {
         case .standard: return "ElevenLabs Scribe + GPT-5.4 Nano"
         case .fast: return "Groq Whisper + Groq polish (gpt-oss-20b)"
+        case .maiBatch: return "Azure MAI Transcribe 2.5 + Groq polish (gpt-oss-20b)"
         case .maiStreaming: return "Azure MAI Transcribe 2 Streaming + Groq polish (gpt-oss-20b)"
         case .deepgram: return "Deepgram Nova-3 + GPT-5.4 Nano"
         }
@@ -33,7 +38,7 @@ enum DictationEngine: String, CaseIterable, Identifiable {
     var usesGroqPolish: Bool {
         switch self {
         case .standard: return false
-        case .fast, .maiStreaming: return true
+        case .fast, .maiBatch, .maiStreaming: return true
         case .deepgram: return false
         }
     }
@@ -42,6 +47,7 @@ enum DictationEngine: String, CaseIterable, Identifiable {
         switch self {
         case .standard: return "ElevenLabs"
         case .fast: return "Groq-Whisper"
+        case .maiBatch: return "MAI-2.5"
         case .maiStreaming: return "MAI-Streaming"
         case .deepgram: return "Deepgram"
         }
@@ -51,7 +57,7 @@ enum DictationEngine: String, CaseIterable, Identifiable {
         switch self {
         case .standard: return PolishingModel.gpt5_4_nano.rawValue
         case .fast: return "groq-llama-3.1-8b"
-        case .maiStreaming: return GroqPolishingService.model
+        case .maiBatch, .maiStreaming: return GroqPolishingService.model
         case .deepgram: return PolishingModel.gpt5_4_nano.rawValue
         }
     }
