@@ -12,6 +12,9 @@ final class MAIStreamingSession {
     private let queue = DispatchQueue(label: "com.mumbli.mai-stream")
     private var session: URLSession?
     private var socket: URLSessionWebSocketTask?
+    private let started = DispatchTime.now()
+    private var setupRequest: URLRequest?
+    private var attempt = 0
     private var phase = Phase.created
     private var buffered = Data()
     private var writing = false
@@ -36,15 +39,27 @@ final class MAIStreamingSession {
         }
         var request = URLRequest(url: url)
         request.setValue(key, forHTTPHeaderField: "api-key")
+        setupRequest = request
+        queue.async { self.connect() }
+    }
+
+    private func connect() {
+        guard result == nil, let request = setupRequest else { return }
+        attempt += 1
+        let current = attempt
+        socket?.cancel(with: .goingAway, reason: nil)
+        session?.invalidateAndCancel()
+        phase = .created
+        writing = false
         let session = URLSession(configuration: .ephemeral, delegate: DeclineRedirects(), delegateQueue: nil)
         let socket = session.webSocketTask(with: request)
         self.session = session
         self.socket = socket
         socket.resume()
-        queue.async { self.receive() }
-        queue.asyncAfter(deadline: .now() + 15) { [weak self] in
-            guard let self, self.phase != .ready else { return }
-            self.complete(.failure(URLError(.timedOut)))
+        receive()
+        queue.asyncAfter(deadline: .now() + (current == 1 ? 4 : 6)) { [weak self] in
+            guard let self, self.result == nil, self.attempt == current, self.phase != .ready else { return }
+            self.transportFailed(URLError(.timedOut))
         }
     }
 
@@ -95,14 +110,16 @@ final class MAIStreamingSession {
     }
 
     private func send(_ event: [String: Any]) {
+        let current = attempt
         do {
             let payload = try JSONSerialization.data(withJSONObject: event)
             writing = true
             socket?.send(.string(String(decoding: payload, as: UTF8.self))) { [weak self] error in
                 guard let self else { return }
                 self.queue.async {
+                    guard self.result == nil, self.attempt == current else { return }
                     self.writing = false
-                    if let error { self.complete(.failure(error)) } else { self.pump() }
+                    if let error { self.transportFailed(error) } else { self.pump() }
                 }
             }
         } catch { complete(.failure(error)) }
@@ -110,10 +127,12 @@ final class MAIStreamingSession {
 
     private func receive() {
         guard result == nil else { return }
+        let current = attempt
         socket?.receive { [weak self] incoming in
             guard let self else { return }
             self.queue.async {
-                guard self.result == nil else { return }
+                guard self.result == nil, self.attempt == current else { return }
+                if case .failure(let error) = incoming { return self.transportFailed(error) }
                 do {
                     let bytes: Data
                     switch try incoming.get() {
@@ -146,6 +165,8 @@ final class MAIStreamingSession {
                 throw Failure(message: "Azure selected a different transcription model.")
             }
             phase = .ready
+            setupRequest = nil
+            logStage("ready")
             pump()
         case "conversation.item.input_audio_transcription.completed" where committed:
             guard let text = event["transcript"] as? String else { throw URLError(.cannotParseResponse) }
@@ -156,9 +177,39 @@ final class MAIStreamingSession {
         }
     }
 
+    private func transportFailed(_ error: Error) {
+        let urlError = error as? URLError
+        let status = (socket?.response as? HTTPURLResponse)?.statusCode
+        let transient: Bool
+        if let status, status >= 300 {
+            transient = [408, 500, 502, 503, 504].contains(status)
+        } else {
+            transient = [.timedOut, .networkConnectionLost, .cannotConnectToHost, .dnsLookupFailed]
+                .contains(where: { $0 == urlError?.code })
+        }
+        // No PCM is removed from the buffer before session.updated. After that, replay would
+        // risk resending an accepted frame or commit, so only setup can open a fresh socket.
+        if attempt == 1, phase != .ready, transient, urlError?.code != .cancelled, !(error is CancellationError) {
+            logStage("retry", error: error)
+            connect()
+        } else {
+            complete(.failure(error))
+        }
+    }
+
+    private func logStage(_ stage: String, error: Error? = nil) {
+        let elapsed = (DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
+        let code = error.map { " error=\(($0 as NSError).code)" } ?? ""
+        let status = (socket?.response as? HTTPURLResponse).map { " http=\($0.statusCode)" } ?? ""
+        let message = "[MAIStreaming] stage=\(stage) phase=\(phase) attempt=\(attempt) elapsed_ms=\(elapsed)\(code)\(status)"
+        DispatchQueue.main.async { FileLogger.shared.log(message) }
+    }
+
     private func complete(_ outcome: Result<String, Error>) {
         guard result == nil else { return }
         result = outcome
+        if case .failure(let error) = outcome { logStage("failed", error: error) }
+        setupRequest = nil
         buffered = Data()
         socket?.cancel(with: .goingAway, reason: nil)
         session?.invalidateAndCancel()
