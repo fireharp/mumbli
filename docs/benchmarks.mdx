@@ -19,17 +19,28 @@ On December 6, 2026, we tested MAI Transcribe 2.5 and MAI Transcribe 2 Streaming
 
 Word error rate (WER) counts substitutions, insertions and deletions per reference word. Lower is better. The counts in parentheses are word edits divided by reference words.
 
-| LibriSpeech sample | MAI Transcribe 2.5 | MAI Transcribe 2 Streaming |
-|---|---:|---:|
-| Test-clean, 25 speakers | 0.93% (5/537) | 1.30% (7/537) |
-| Test-other, 25 speakers | 2.78% (12/431) | 3.02% (13/431) |
-| **Combined, 50 speakers** | **1.76% (17/968)** | **2.07% (20/968)** |
+| LibriSpeech sample | Groq Whisper large-v3-turbo | MAI Transcribe 2.5 | MAI Transcribe 2 Streaming |
+|---|---:|---:|---:|
+| Test-clean, 25 speakers | 0.56% (3/537) | 0.93% (5/537) | 1.30% (7/537) |
+| Test-other, 25 speakers | 3.25% (14/431) | 2.78% (12/431) | 3.02% (13/431) |
+| **Combined, 50 speakers** | **1.76% (17/968)** | **1.76% (17/968)** | **2.07% (20/968)** |
 
-The streaming-minus-batch WER difference was +0.31 percentage points (95% paired bootstrap interval -0.43 to +1.08). This sample leaves the accuracy ranking uncertain. We resampled speakers within each test split 10,000 times.
+Groq and MAI 2.5 tied on overall WER. Groq made fewer errors on test-clean and MAI 2.5 made fewer on test-other. All three pairwise differences are consistent with a tie on this sample. The 95% paired bootstrap intervals, in percentage points, were −0.64 to +0.63 for Groq minus MAI 2.5, −1.23 to +0.61 for Groq minus Streaming, and −0.43 to +1.08 for Streaming minus MAI 2.5. We resampled speakers within each test split 10,000 times.
 
-Each speaker contributed one clip. Both models completed all 50 clips. We compared words after normalizing Unicode, case and punctuation. We kept internal apostrophes and scored numerals as written. The 50-clip sample covers 6m 16s of read English. [LibriSpeech dataset](https://www.openslr.org/12/) · [Selected recording IDs](https://github.com/fireharp/mumbli/blob/main/benchmarks/mai-librispeech-50.tsv)
+Each speaker contributed one clip. We ran all three models on the same recordings and scored all 50 outputs per model. We compared words after normalizing Unicode, case and punctuation. We kept internal apostrophes and scored numerals as written. The 50-clip sample covers 6m 16s of read English. [LibriSpeech dataset](https://www.openslr.org/12/) · [Selected recording IDs](https://github.com/fireharp/mumbli/blob/main/benchmarks/mai-librispeech-50.tsv)
 
-**Accuracy on Mumbli dictation.** Our audio judge listened to each recording and compared two anonymously labeled transcripts. It preferred MAI 2.5 on **21** clips and Streaming on **17**, with **12 ties**. Of those ties, 11 pairs had identical output. We counted identical outputs as ties and balanced the A/B order. These are preferences from one valid `gpt-audio` judgment per clip. The dictations have no human reference transcript.
+**MAI head-to-head on Mumbli dictation.** Our audio judge listened to each recording and compared two anonymously labeled transcripts. It preferred MAI 2.5 on **21** clips and Streaming on **17**, with **12 ties**. Of those ties, 11 pairs had identical output. We counted identical outputs as ties and balanced the A/B order. These are preferences from one valid `gpt-audio` judgment per clip. The dictations have no human reference transcript.
+
+### How do the MAI models compare with Groq on dictation?
+
+We played the same 50 Mumbli recordings to an audio judge with three anonymous candidates per clip. We used the archived June Groq Whisper large-v3-turbo transcripts and the December MAI outputs. The judge saw the raw transcripts, including empty responses, and heard the recording. Each model appeared in each position 16 or 17 times.
+
+| Model compared with Groq | Higher score | Equal score | Lower score | Mean fidelity out of 10 |
+|---|---:|---:|---:|---:|
+| MAI Transcribe 2.5 | 14 | 23 | 13 | 9.05 |
+| MAI Transcribe 2 Streaming | 14 | 25 | 11 | 8.92 |
+
+Groq averaged 8.96/10. Neither MAI model showed a clear fidelity advantage over Groq on these dictations. Each clip had one three-way judgment from `gpt-audio-2025-08-28`. It scored each candidate from 0 to 10 for faithfulness to the spoken words. Candidates with the same normalized words shared their average score. All equal scores counted as ties.
 
 ### Latency and full time
 
