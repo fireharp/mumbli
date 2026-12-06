@@ -23,6 +23,7 @@
 		P0F00001A1B2C3D4E5F60402 /* AppVersion.swift in Sources */ = {isa = PBXBuildFile; fileRef = P0F00001A1B2C3D4E5F60401 /* AppVersion.swift */; };
 		8C18683692AB9BC14DEC5359 /* FileLogger.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0D98D60D1EA2ECBB4013175 /* FileLogger.swift */; };
 		90B3E896F8EFB6D75E4E6E76 /* DeepgramSTTService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6FB9DD6ADBA8DB2658B5EC99 /* DeepgramSTTService.swift */; };
+		4A49DA763DB40C7AC7F15871 /* MAIStreamingSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BE7EA3D11BB40C95F55DE9B /* MAIStreamingSession.swift */; };
 		912315065A740F9ADAD6E3D9 /* MenuBarController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F4CC9C3D4F704546BE9B379 /* MenuBarController.swift */; };
 		916AD1D2D93D72F3F2D4BEB3 /* MumbliApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3800F7704BAEA44000E8C14D /* MumbliApp.swift */; };
 		9470B8EC101D85314A4B9711 /* PipelineTimer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 791E2056B1E9177F0393E1F2 /* PipelineTimer.swift */; };
@@ -85,6 +86,7 @@
 		6763F3B0C74642088E7ABAA7 /* MenuBarUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarUITests.swift; sourceTree = "<group>"; };
 		6F4CC9C3D4F704546BE9B379 /* MenuBarController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarController.swift; sourceTree = "<group>"; };
 		6FB9DD6ADBA8DB2658B5EC99 /* DeepgramSTTService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeepgramSTTService.swift; sourceTree = "<group>"; };
+		7BE7EA3D11BB40C95F55DE9B /* MAIStreamingSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MAIStreamingSession.swift; sourceTree = "<group>"; };
 		703012D48A2ECBBCBCB9ABEA /* TextInjector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextInjector.swift; sourceTree = "<group>"; };
 		791E2056B1E9177F0393E1F2 /* PipelineTimer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PipelineTimer.swift; sourceTree = "<group>"; };
 		86A0BBC819CA64603B2F0B3F /* FirstLaunchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstLaunchView.swift; sourceTree = "<group>"; };
@@ -173,6 +175,7 @@
 			isa = PBXGroup;
 			children = (
 				6FB9DD6ADBA8DB2658B5EC99 /* DeepgramSTTService.swift */,
+				7BE7EA3D11BB40C95F55DE9B /* MAIStreamingSession.swift */,
 				2329BB1B6DEFCED9C876F858 /* ElevenLabsSTTService.swift */,
 				9AB200508CC6CA5FB6878C05 /* GroqPolishingService.swift */,
 				F62A1C4823C5B25A5FC6ADB8 /* GroqWhisperSTTService.swift */,
@@ -364,6 +367,7 @@
 				CE04E35C3499838C53063884 /* AppDelegate.swift in Sources */,
 				1AF3B3968904D6D8101DCCF2 /* AudioCaptureManager.swift in Sources */,
 				90B3E896F8EFB6D75E4E6E76 /* DeepgramSTTService.swift in Sources */,
+				4A49DA763DB40C7AC7F15871 /* MAIStreamingSession.swift in Sources */,
 				7233BC2EAFADAE3FB527F4DC /* DictationServiceProtocol.swift in Sources */,
 				AC9738B73F49D95782A62100 /* ElevenLabsSTTService.swift in Sources */,
 				P0F00001A1B2C3D4E5F60402 /* AppVersion.swift in Sources */,

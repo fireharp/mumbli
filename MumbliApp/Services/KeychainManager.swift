@@ -17,6 +17,8 @@ final class KeychainManager {
     static let groqAPIKeyKey = "com.mumbli.groq-api-key"
     static let deepgramAPIKeyKey = "com.mumbli.deepgram-api-key"
 
+    static let azureMAIKey = "com.mumbli.azure-mai-key"
+
     private let service = "com.mumbli.app"
 
     /// One-time migration marker so an existing UserDefaults value is moved

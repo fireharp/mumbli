@@ -15,6 +15,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let id = UUID()
         let mode: ActivationMode
         let preview: Bool
+        let engine: DictationEngine
+        let stream: MAIStreamingSession?
         var hasAudio = false
     }
     private var captureAttempt: CaptureAttempt?
@@ -65,6 +67,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         hotkeyManager.stop()
+        captureAttempt?.stream?.cancel()
         audioCaptureManager.stopCapture()
     }
 
@@ -445,9 +448,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         do {
             // Decode whatever container the recording was saved in (WAV, or
-            // compressed Opus/AAC) back to raw PCM. Providers only ever see
-            // PCM re-wrapped in a fresh WAV header by `transcribe`, so this
-            // decode step is the only place the storage format matters.
+            // compressed Opus/AAC) back to raw PCM for the selected provider.
             guard let pcmData = RecordingManager.shared.loadPCM(filename: recordingFilename) else {
                 log.log("[Retry] Could not decode recording: \(recordingFilename)")
                 return
@@ -475,7 +476,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 // A polish failure must not fail the retry — the transcription is what
                 // the user is trying to recover. Degrade to raw instead.
                 let polished: String?
-                if engine.usesGroq {
+                if engine.usesGroqPolish {
                     polished = try? await groqPolishingService.polish(text: wrappedInput, prompt: prompt)
                 } else {
                     let model = OpenAIPolishingService.resolvedModel()
@@ -518,25 +519,42 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let log = FileLogger.shared
 
+    private func makeMAISession() -> MAIStreamingSession {
+        MAIStreamingSession(
+            resource: UserDefaults.standard.string(forKey: "azureMAIResource") ?? "",
+            apiKey: KeychainManager.shared.get(key: KeychainManager.azureMAIKey) ?? ""
+        )
+    }
+
     private func transcribe(audioData: Data, engine: DictationEngine) async throws -> String {
-        if engine.usesGroq {
+        switch engine {
+        case .maiStreaming:
+            // History retries replay the saved PCM through a new session.
+            let stream = makeMAISession()
+            for offset in stride(from: 0, to: audioData.count, by: 32_000) {
+                stream.append(audioData.subdata(in: offset..<min(offset + 32_000, audioData.count)))
+            }
+            return try await stream.finish()
+        case .fast:
             return try await groqSTTService.transcribe(audioData: audioData)
-        }
-        if engine.usesDeepgram {
+        case .deepgram:
             return try await deepgramSTTService.transcribe(audioData: audioData)
+        case .standard:
+            return try await sttService.transcribe(audioData: audioData)
         }
-        return try await sttService.transcribe(audioData: audioData)
     }
 
     private func startDictation(mode: ActivationMode, preview: Bool = false) {
         guard captureAttempt == nil else { return }
-        let attempt = CaptureAttempt(mode: mode, preview: preview)
+        let engine = DictationEngine(rawValue: UserDefaults.standard.string(forKey: "dictationEngine") ?? "") ?? .standard
+        let stream = !preview && engine == .maiStreaming ? makeMAISession() : nil
+        let attempt = CaptureAttempt(mode: mode, preview: preview, engine: engine, stream: stream)
         captureAttempt = attempt
         latestCaptureID = attempt.id
         overlayController.dismiss()
 
         log.log("[Dictation] startDictation mode=\(mode)")
-        audioCaptureManager.startCapture(onFirstAudio: { [weak self] in
+        audioCaptureManager.startCapture(onPCM: stream.map { $0.append }, onFirstAudio: { [weak self] in
             guard let self, self.captureAttempt?.id == attempt.id else { return }
             self.captureAttempt?.hasAudio = true
             self.log.log("[Dictation] Started capturing audio")
@@ -578,6 +596,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func stopDictation(failure: String? = nil) {
         guard let attempt = captureAttempt else { return }
         captureAttempt = nil
+        let releaseTimer = PipelineTimer()
+        if attempt.stream != nil { releaseTimer.mark("stt_start") }
 
         // Stop accepting microphone buffers before querying the focused app.
         // The completion runs on main after this method has captured the target.
@@ -585,6 +605,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         audioCaptureManager.stopCapture { [weak self] audio, captureError in
             guard let self else { return }
             if let message = failure ?? captureError?.localizedDescription {
+                attempt.stream?.cancel()
                 if failure == nil { self.reportCaptureFailure(message, attempt: attempt) }
                 guard !attempt.preview, !audio.isEmpty, !self.isSilence(audio) else { return }
                 let url = RecordingManager.shared.saveRecording(pcmData: audio)
@@ -599,7 +620,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                 if self.latestCaptureID == attempt.id { self.overlayController.dismiss(afterDelay: 0.3) }
                 return
             }
-            self.processDictation(audio, attempt: attempt, target: capturedTarget)
+            self.processDictation(audio, attempt: attempt, target: capturedTarget, releaseTimer: releaseTimer)
         }
         log.log("[Dictation] stopDictation called")
         if !attempt.preview && failure == nil {
@@ -610,8 +631,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func processDictation(_ capturedAudio: Data, attempt: CaptureAttempt, target capturedTarget: TextInjector.CapturedTarget?) {
+    private func processDictation(_ capturedAudio: Data, attempt: CaptureAttempt, target capturedTarget: TextInjector.CapturedTarget?, releaseTimer: PipelineTimer) {
         guard !capturedAudio.isEmpty else {
+            attempt.stream?.cancel()
             log.log("[Dictation] No audio captured")
             if latestCaptureID == attempt.id {
                 overlayController.showError(message: "No microphone audio was captured.", label: "No microphone audio", recordingSaved: false)
@@ -630,19 +652,26 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             overlayController.showProcessing()
         }
 
+        let silent = isSilence(capturedAudio)
+        if silent { attempt.stream?.cancel() }
+        // Finalize in parallel with local recording compression.
+        let finalTranscript = silent ? nil : attempt.stream.map { stream in
+            Task.detached { try await stream.finish() }
+        }
+
         // Always save recording (needed for retry on failure; useful for benchmarking)
         let savedURL = RecordingManager.shared.saveRecording(pcmData: capturedAudio)
         let recordingFilename = savedURL.lastPathComponent
         log.log("[Dictation] Saved recording: \(recordingFilename)")
 
-        let timer = PipelineTimer()
+        let timer = attempt.stream == nil ? PipelineTimer() : releaseTimer
         let audioDurationSec = Double(capturedAudio.count) / (16000.0 * 2.0)
 
         // Reject pure silence before sending to STT (prevents hallucinations).
         // This is a terminal outcome — no history entry is created and there is
         // nothing to retry — so the recording is cleaned up here rather than
         // left orphaned on disk.
-        if isSilence(capturedAudio) {
+        if silent {
             log.log("[Dictation] Audio is silence — skipping transcription")
             if !UserDefaults.standard.bool(forKey: "debugSaveRecordings") {
                 RecordingManager.shared.deleteRecording(named: recordingFilename)
@@ -656,15 +685,24 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             do {
                 // Step 1: Transcribe audio
-                let engineRaw = UserDefaults.standard.string(forKey: "dictationEngine") ?? DictationEngine.standard.rawValue
-                let engine = DictationEngine(rawValue: engineRaw) ?? .standard
+                let engine = attempt.engine
                 log.log("[Dictation] Engine: \(engine.displayName) — Sending \(capturedAudio.count) bytes")
-                timer.mark("stt_start")
-                let transcription = try await transcribe(audioData: capturedAudio, engine: engine)
+                let transcription: String
+                if let finalTranscript {
+                    transcription = try await finalTranscript.value
+                } else {
+                    timer.mark("stt_start")
+                    transcription = try await transcribe(audioData: capturedAudio, engine: engine)
+                }
                 timer.mark("stt_end")
 
                 guard !transcription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     log.log("[Dictation] Empty transcription received")
+                    if engine == .maiStreaming {
+                        throw NSError(domain: "Mumbli.Dictation", code: 1, userInfo: [
+                            NSLocalizedDescriptionKey: "Azure returned no text for this recording."
+                        ])
+                    }
                     // Also terminal: no history entry, nothing to retry.
                     if !UserDefaults.standard.bool(forKey: "debugSaveRecordings") {
                         RecordingManager.shared.deleteRecording(named: recordingFilename)
@@ -698,7 +736,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                     // failed. (A Groq model deprecation did exactly that on 2026-08-17.)
                     let polished: String?
                     do {
-                        if engine.usesGroq {
+                        if engine.usesGroqPolish {
                             polishModel = "groq-\(GroqPolishingService.model)"
                             log.log("[Dictation] Sending transcription to Groq for polishing (model=\(GroqPolishingService.model))")
                             polished = try await groqPolishingService.polish(text: wrappedInput, prompt: prompt)
@@ -719,7 +757,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
                         // Safety guard: detect hallucination, length explosion, tag leakage
                         let guardResult = RepetitionGuard.check(polished: polished, raw: cleanedTranscription)
-                        if guardResult.didIntervene && engine.usesGroq {
+                        if guardResult.didIntervene && engine.usesGroqPolish {
                             // Groq output rejected — retry with GPT-5.4 Nano as fallback.
                             // Retry failures degrade to raw rather than failing the dictation.
                             log.log("[Dictation] RepetitionGuard intervened: \(guardResult.reason ?? "unknown") — retrying with gpt-5.4-nano")

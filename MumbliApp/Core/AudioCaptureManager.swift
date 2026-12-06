@@ -24,12 +24,13 @@ final class AudioCaptureManager {
     }
 
     func startCapture(
+        onPCM: ((Data) -> Void)? = nil,
         onFirstAudio: @escaping () -> Void = {},
         onFailure: @escaping (Error) -> Void = { _ in }
     ) {
         guard capture == nil else { return }
         let selectedUID = UserDefaults.standard.string(forKey: "selectedMicrophoneID")
-        let capture = Capture(onAudio: { [weak self] capture, level, isFirst in
+        let capture = Capture(onPCM: onPCM, onAudio: { [weak self] capture, level, isFirst in
             guard let self, self.capture === capture else { return }
             self.audioLevel = level
             if isFirst { onFirstAudio() }
@@ -71,6 +72,7 @@ private final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDeleg
     private var output: AVCaptureAudioDataOutput?
     private var observers: [NSObjectProtocol] = []
     private let sampleQueue = DispatchQueue(label: "com.mumbli.audio-samples", qos: .userInitiated)
+    private let onPCM: ((Data) -> Void)?
     private let onAudio: @MainActor (Capture, Float, Bool) -> Void
     private let onFailure: @MainActor (Capture, Error) -> Void
 
@@ -83,9 +85,11 @@ private final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDeleg
     private var terminalError: Error?
 
     init(
+        onPCM: ((Data) -> Void)?,
         onAudio: @escaping @MainActor (Capture, Float, Bool) -> Void,
         onFailure: @escaping @MainActor (Capture, Error) -> Void
     ) {
+        self.onPCM = onPCM
         self.onAudio = onAudio
         self.onFailure = onFailure
     }
@@ -238,6 +242,7 @@ private final class Capture: NSObject, AVCaptureAudioDataOutputSampleBufferDeleg
 
         let isFirst = audio.isEmpty
         audio.append(pcm)
+        onPCM?(pcm)
         lastSampleTime = .now()
         let power = pcm.withUnsafeBytes { bytes in
             bytes.bindMemory(to: Int16.self).reduce(Float(0)) { sum, sample in
