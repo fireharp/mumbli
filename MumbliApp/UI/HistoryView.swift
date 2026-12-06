@@ -234,7 +234,7 @@ struct HistoryEntryRow: View {
 // MARK: - Per-entry telemetry
 
 /// Condensed pipeline telemetry for one dictation: a proportional stage bar, the
-/// per-stage timings, and provenance (model, audio length, signed receipt).
+/// per-stage timings, and the recorded engines, audio length and signed receipt.
 private struct TelemetryStrip: View {
     let metrics: PipelineMetrics
     let receiptCommitment: String?
@@ -272,23 +272,42 @@ private struct TelemetryStrip: View {
             .font(.system(size: 10, weight: .regular, design: .monospaced))
             .foregroundColor(Color(nsColor: .tertiaryLabelColor))
 
-            HStack(spacing: 4) {
-                Text(metrics.shortPolishModel)
-                Text("·")
-                Text(String(format: "%.1fs audio", metrics.audioDurationSec))
-                if let receiptCommitment {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    engineLabels
                     Text("·")
-                    Image(systemName: "checkmark.seal.fill")
-                        .foregroundColor(Color(nsColor: .systemGreen).opacity(0.8))
-                    Text(receiptCommitment.prefix(4) + "…" + receiptCommitment.suffix(4))
-                        .font(.system(size: 9.5, design: .monospaced))
+                    recordingDetails
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    engineLabels
+                    recordingDetails
                 }
             }
             .font(.system(size: 10))
-            .foregroundColor(Color(nsColor: .tertiaryLabelColor))
-            .lineLimit(1)
+            .foregroundColor(Color(nsColor: .secondaryLabelColor))
         }
         .accessibilityIdentifier("mumbli-history-telemetry")
+    }
+
+    private var engineLabels: some View {
+        let stt = metrics.sttDisplayName
+        let polish = metrics.shortPolishModel == "none" ? "off" : metrics.shortPolishModel
+        return Text("STT \(stt) · Polish \(polish)")
+            .accessibilityLabel("Speech to text, \(stt). Polishing, \(polish).")
+    }
+
+    private var recordingDetails: some View {
+        HStack(spacing: 4) {
+            Text(String(format: "%.1fs audio", metrics.audioDurationSec))
+            if let receiptCommitment {
+                Text("·")
+                Image(systemName: "checkmark.seal.fill")
+                    .foregroundColor(Color(nsColor: .systemGreen).opacity(0.8))
+                Text(receiptCommitment.prefix(4) + "…" + receiptCommitment.suffix(4))
+                    .font(.system(size: 9.5, design: .monospaced))
+            }
+        }
+        .lineLimit(1)
     }
 
     private var stageBar: some View {

@@ -26,6 +26,28 @@ struct SettingsView: View {
     @State private var deepgramSavedConfirm: Bool = false
     @State private var deepgramIsEditing: Bool = false
 
+    @AppStorage("azureMAIResource") private var azureMAIResource = ""
+    @State private var azureKey = ""
+    @State private var azureMasked = ""
+    @State private var azureIsEditing = false
+    @State private var azureSavedConfirm = false
+    @State private var azureSaveFailed = false
+
+    private var selectedEngine: DictationEngine { DictationEngine(rawValue: dictationEngine) ?? .standard }
+
+    private var vocabularyHelp: String {
+        switch selectedEngine {
+        case .maiBatch:
+            return polishingEnabled
+                ? "MAI 2.5 uses these terms during transcription and polishing."
+                : "MAI 2.5 uses these terms during transcription."
+        case .maiStreaming:
+            return "MAI Streaming applies custom vocabulary during polishing only."
+        default:
+            return "Words that are often mistranscribed (proper nouns, technical terms)"
+        }
+    }
+
     /// Shared with HistoryEntryRow via @AppStorage so the popover updates immediately.
     @AppStorage("showEntryTelemetry") private var showEntryTelemetry = true
 
@@ -222,6 +244,11 @@ struct SettingsView: View {
                             )
                             .accessibilityLabel("Deepgram API Key, \(hasDeepgramKey ? "configured" : "not set")")
 
+                            if selectedEngine.usesAzure {
+                                Divider().opacity(0.1)
+                                azureSettings
+                            }
+
                             if selectedEngineMissingRequirements {
                                 HStack(spacing: 4) {
                                     Image(systemName: "exclamationmark.triangle.fill")
@@ -311,20 +338,25 @@ struct SettingsView: View {
                                     Text("Model")
                                         .font(.system(size: 12))
                                         .foregroundColor(.secondary)
-                                    Picker("Model", selection: $polishingModel) {
-                                        ForEach(PolishingModel.allCases) { model in
-                                            Text(model.displayName).tag(model.rawValue)
+                                    if selectedEngine.usesAzure {
+                                        Text(GroqPolishingService.model)
+                                            .font(.system(size: 12))
+                                    } else {
+                                        Picker("Model", selection: $polishingModel) {
+                                            ForEach(PolishingModel.allCases) { model in
+                                                Text(model.displayName).tag(model.rawValue)
+                                            }
                                         }
-                                    }
-                                    .labelsHidden()
-                                    .frame(maxWidth: .infinity)
-                                    .onChange(of: polishingModel) { newValue in
-                                        UserDefaults.standard.set(newValue, forKey: "polishingModel")
+                                        .labelsHidden()
+                                        .frame(maxWidth: .infinity)
+                                        .onChange(of: polishingModel) { newValue in
+                                            UserDefaults.standard.set(newValue, forKey: "polishingModel")
+                                        }
                                     }
                                 }
 
                                 // Custom model field
-                                if polishingModel == PolishingModel.other.rawValue {
+                                if !selectedEngine.usesAzure && polishingModel == PolishingModel.other.rawValue {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text("Custom model ID")
                                             .font(.system(size: 12))
@@ -344,7 +376,7 @@ struct SettingsView: View {
                     // Custom Vocabulary section
                     SettingsSection(title: "Custom Vocabulary", icon: "text.book.closed") {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Words that are often mistranscribed (proper nouns, technical terms)")
+                            Text(vocabularyHelp)
                                 .font(.system(size: 11))
                                 .foregroundColor(.secondary)
 
@@ -584,6 +616,7 @@ struct SettingsView: View {
     }
 
     private func loadKeyStates() {
+        azureMasked = KeychainManager.shared.get(key: KeychainManager.azureMAIKey).map(Self.maskKey) ?? ""
         if let key = KeychainManager.shared.get(key: KeychainManager.elevenLabsAPIKeyKey) {
             hasElevenLabsKey = true
             elevenLabsMasked = Self.maskKey(key)
@@ -689,15 +722,67 @@ struct SettingsView: View {
         deepgramIsEditing = false
     }
 
-    private var selectedEngineMissingRequirements: Bool {
-        let engine = DictationEngine(rawValue: dictationEngine) ?? .standard
-        let needsOpenAI = polishingEnabled && !engine.usesGroq
+    private var azureSettings: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Azure resource name")
+                    .font(.system(size: 13))
+                TextField("my-speech-resource", text: $azureMAIResource)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Azure resource name")
+                    .accessibilityIdentifier("mumbli-azure-resource")
+            }
+            APIKeyRow(
+                serviceName: "Azure Speech", iconName: "waveform",
+                placeholder: "Paste resource key", keyText: $azureKey,
+                isSet: !azureMasked.isEmpty, maskedValue: azureMasked,
+                isEditing: $azureIsEditing, savedConfirm: azureSavedConfirm,
+                accessibilityID: "mumbli-azure-key", onCommit: saveAzureKey,
+                onRemove: {
+                    KeychainManager.shared.delete(key: KeychainManager.azureMAIKey)
+                    azureMasked = ""
+                    azureKey = ""
+                    azureIsEditing = false
+                    azureSaveFailed = false
+                    azureSavedConfirm = false
+                }
+            )
+            if azureSaveFailed {
+                Text("Couldn’t save the Azure key to Keychain.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
 
-        switch engine {
+    private func saveAzureKey() {
+        let key = azureKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        do {
+            try KeychainManager.shared.save(key: KeychainManager.azureMAIKey, value: key)
+            azureMasked = Self.maskKey(key)
+            azureKey = ""
+            azureIsEditing = false
+            azureSaveFailed = false
+            azureSavedConfirm = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { azureSavedConfirm = false }
+        } catch {
+            azureSavedConfirm = false
+            azureSaveFailed = true
+        }
+    }
+
+    private var selectedEngineMissingRequirements: Bool {
+        let needsOpenAI = polishingEnabled && !selectedEngine.usesGroqPolish
+
+        switch selectedEngine {
         case .standard:
             return !hasElevenLabsKey || (needsOpenAI && !hasOpenAIKey)
         case .fast:
             return !hasGroqKey
+        case .maiBatch, .maiStreaming:
+            return azureMAIResource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || azureMasked.isEmpty || (polishingEnabled && !hasGroqKey)
         case .deepgram:
             return !hasDeepgramKey || (needsOpenAI && !hasOpenAIKey)
         }

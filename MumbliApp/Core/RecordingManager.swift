@@ -435,7 +435,7 @@ final class RecordingManager {
         return Double(dataSize) / bytesPerSecond
     }
 
-    private static func addWAVHeader(pcmData: Data, sampleRate: Int, channels: Int, bitsPerSample: Int) -> Data {
+    static func addWAVHeader(pcmData: Data, sampleRate: Int, channels: Int, bitsPerSample: Int) -> Data {
         let byteRate = sampleRate * channels * (bitsPerSample / 8)
         let blockAlign = channels * (bitsPerSample / 8)
         let dataSize = pcmData.count

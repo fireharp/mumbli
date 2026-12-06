@@ -59,6 +59,16 @@ struct PipelineMetrics: Codable {
     let polishModel: String
     let timestamp: Date
 
+    var sttDisplayName: String {
+        switch sttProvider {
+        case "MAI-2.5": return "MAI 2.5"
+        case "MAI-Streaming": return "MAI Streaming"
+        case "Groq-Whisper": return "Groq Whisper"
+        case "": return "Unknown"
+        default: return sttProvider
+        }
+    }
+
     /// Short label for the polishing model, stripped of provider prefix and vendor
     /// namespace: "groq-openai/gpt-oss-20b" -> "gpt-oss-20b". "none" when disabled.
     var shortPolishModel: String {
