@@ -58,27 +58,27 @@ For file uploads, full time adds each clip’s recording duration to its request
 
 ### A 44-term custom vocabulary test
 
-One speaker read a list of 44 custom terms in 62.26 seconds. MAI 2.5 with Azure’s phrase list recovered **all 44 terms before polishing** in each replay. It spelled 43 exactly as entered. This measures recall on one known list. The test did not score extra words or general dictation accuracy.
+One speaker read 44 custom terms in 62.26 seconds. The table shows medians across three replays. Parentheses give the range of exact-match counts when runs differed.
 
-Each cell shows the median number of terms recovered out of 44 across three replays. Parentheses give the range where runs differed. Exact matches preserve spelling, capitalization and spacing. Normalized matches allow differences in case, spaces and hyphens. We matched terms once, in spoken order.
-
-| Transcription condition | Exact, raw | Exact, polished | Normalized, raw | Normalized, polished |
+| Transcription condition | Exact terms after polishing | Stop to raw text | Stop to polished text | Full recording to polished text |
 |---|---:|---:|---:|---:|
-| Groq Fast, vocabulary prompt | 28 (27–28) | 28 (28–40) | 31 (30–31) | 31 (31–42) |
-| MAI 2.5, Azure phrase list | 43 | 43 | 44 | 44 |
-| MAI 2.5, no transcription hints | 16 | 31 (29–34) | 29 (29–30) | 42 (41–43) |
-| MAI 2 Streaming | 16 (15–17) | 16 (15–33) | 30 (28–30) | 30 (28–43) |
+| Groq Fast, vocabulary prompt | 28/44 (28–40) | 0.739 s | 1.626 s | 63.88 s |
+| MAI 2.5, Azure phrase list | **43/44** | 1.597 s | 2.546 s | 64.80 s |
+| MAI 2.5, no transcription hints | 31/44 (29–34) | 1.903 s | 2.936 s | 65.19 s |
+| MAI 2 Streaming | 16/44 (15–33) | 0.117 s | **1.552 s** | **63.81 s** |
 
-All conditions used the same list during Groq polishing with Mumbli’s Verbatim preset and repetition guard. Groq Fast also received the list as a Whisper prompt. Only the MAI 2.5 phrase-list condition passed terms to Azure during transcription.
+MAI 2.5 with a phrase list spelled 43 terms exactly in every replay. Streaming delivered polished text fastest on this recording. All four conditions used the same vocabulary list for Groq polishing with Mumbli’s Verbatim preset and repetition guard. Groq Fast also received a Whisper vocabulary prompt. The MAI 2.5 phrase-list condition supplied the terms directly to Azure.
 
-| Transcription condition | Stop to raw text | Stop to polished text | Full time to polished text |
+Polishing began when the raw transcript arrived. For uploads, full time adds the recording duration to each run’s measured stop-to-polished time. For streaming, we opened the session as recording began, replayed frames at speaking speed and measured through delivery of polished text. Timings end when text is ready for paste.
+
+**Raw and normalized accuracy.** Exact matches preserve spelling, capitalization and spacing. Normalized matches allow differences in case, spaces and hyphens. We counted each term once, in spoken order. This measures recall on one known list. Extra words were outside the scoring criteria.
+
+| Transcription condition | Exact terms before polishing | Normalized terms before polishing | Normalized terms after polishing |
 |---|---:|---:|---:|
-| Groq Fast, vocabulary prompt | 0.739 s | 1.626 s | 63.88 s |
-| MAI 2.5, Azure phrase list | 1.597 s | 2.546 s | 64.80 s |
-| MAI 2.5, no transcription hints | 1.903 s | 2.936 s | 65.19 s |
-| MAI 2 Streaming | 0.117 s | 1.552 s | 63.81 s |
-
-Times are medians. Polishing started after the raw transcript arrived. For the file-upload conditions, full time adds the recording duration to each run’s measured stop-to-polished time. Streaming opened its session as recording began and sent frames at speaking speed. Its full time was measured from the start of replay to polished text. Timings end when text is ready for paste.
+| Groq Fast, vocabulary prompt | 28/44 (27–28) | 31/44 (30–31) | 31/44 (31–42) |
+| MAI 2.5, Azure phrase list | 43/44 | 44/44 | 44/44 |
+| MAI 2.5, no transcription hints | 16/44 | 29/44 (29–30) | 42/44 (41–43) |
+| MAI 2 Streaming | 16/44 (15–17) | 30/44 (28–30) | 30/44 (28–43) |
 
 ## Shipping engine recommendations from June 2026
 
