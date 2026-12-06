@@ -27,7 +27,7 @@ Word error rate (WER) counts substitutions, insertions and deletions per referen
 
 Groq and MAI 2.5 tied on overall WER. Groq made fewer errors on test-clean and MAI 2.5 made fewer on test-other. All three pairwise differences are consistent with a tie on this sample. The 95% paired bootstrap intervals, in percentage points, were −0.64 to +0.63 for Groq minus MAI 2.5, −1.23 to +0.61 for Groq minus Streaming, and −0.43 to +1.08 for Streaming minus MAI 2.5. We resampled speakers within each test split 10,000 times.
 
-Each speaker contributed one clip. We ran all three models on the same recordings and scored all 50 outputs per model. We compared words after normalizing Unicode, case and punctuation. We kept internal apostrophes and scored numerals as written. The 50-clip sample covers 6m 16s of read English. [LibriSpeech dataset](https://www.openslr.org/12/) · [Selected recording IDs](https://github.com/fireharp/mumbli/blob/main/benchmarks/mai-librispeech-50.tsv)
+Each speaker contributed one clip. We ran all three models on the same recordings and scored all 50 outputs per model. We compared words after normalizing Unicode, case and punctuation. We kept internal apostrophes and scored numerals as written. [LibriSpeech dataset](https://www.openslr.org/12/) · [Selected recording IDs](https://github.com/fireharp/mumbli/blob/main/benchmarks/mai-librispeech-50.tsv)
 
 **MAI head-to-head on Mumbli dictation.** Our audio judge listened to each recording and compared two anonymously labeled transcripts. It preferred MAI 2.5 on **21** clips and Streaming on **17**, with **12 ties**. Of those ties, 11 pairs had identical output. We counted identical outputs as ties and balanced the A/B order. These are preferences from one valid `gpt-audio` judgment per clip. The dictations have no human reference transcript.
 
@@ -52,13 +52,13 @@ We compared the same 50 recordings. Groq Whisper’s June 3 run used no vocabula
 | MAI Transcribe 2.5 | 9.05 | 1,464 ms | 2,171 ms |
 | MAI Transcribe 2 Streaming | 8.92 | 114 ms | 228 ms |
 
-For file uploads, timing started with the request. MAI 2.5 opened a fresh HTTPS connection per clip. For Streaming, we sent 20 ms frames at speaking speed and measured from commit to the final transcript. All three completed 50 requests. Groq returned text on all 50 clips, including 48 with word tokens after normalization. MAI 2.5 returned nonempty text on 47 clips and Streaming on 46.
+For file uploads, timing started with the request. MAI 2.5 opened a fresh HTTPS connection per clip. For Streaming, we measured from the audio commit to the final transcript. All three completed 50 requests. Groq returned text on all 50 clips, including 48 with word tokens after normalization. MAI 2.5 returned nonempty text on 47 clips and Streaming on 46.
 
-**Partial text during recording.** Streaming returned a first partial a median of 3.09 s after the first audio frame (p95 4.19 s), among the 46 clips with partials. It arrived before release on 45 clips and after release on one.
+**First partial response.** Streaming returned partial text on 46 clips. From first audio sent to first partial, the median was 3.09 s and p95 was 4.19 s.
 
 ### A 44-term custom vocabulary test
 
-One speaker read 44 custom terms in 62.26 seconds. The table shows medians across three replays. Parentheses give the range of exact-match counts when runs differed.
+One speaker read 44 custom terms. The table shows medians across three replays. Parentheses give the range of exact-match counts when runs differed.
 
 | Transcription condition | Exact terms after polishing | After release → raw text | Groq polish only | After release → polished text |
 |---|---:|---:|---:|---:|
@@ -93,7 +93,7 @@ Pricing was checked on June 3, 2026 from the official [Groq pricing](https://gro
 
 ## June 2026 provider comparison
 
-We benchmarked the latest 50 saved Mumbli recordings: 896 seconds of real dictation, ranging from 0.9s to 90.7s per clip.
+We benchmarked the latest 50 saved Mumbli recordings on June 3.
 
 | Provider | Model | Success | Median STT latency | p95 latency | Judge wins |
 |---|---|---:|---:|---:|---:|
@@ -104,9 +104,9 @@ We benchmarked the latest 50 saved Mumbli recordings: 896 seconds of real dictat
 | Interfaze STT | `interfaze-beta` | 50/50 | 22,371ms | 36,445ms | 3 |
 | Tie / skipped | — | — | — | — | 19 ties, 3 skipped |
 
-**Conclusion:** ElevenLabs remains the best default transcription engine for quality. Deepgram Nova-3 is reliable and often faster than ElevenLabs, especially on longer clips, but it did not beat ElevenLabs on judged quality and sometimes returned empty text on very short clips. Groq is still the fastest option by far and remains the right engine when low latency matters more than exact wording. Interfaze worked reliably, but it is too slow for the current app pipeline.
+**Conclusion:** ElevenLabs remains the best default transcription engine for quality. Deepgram Nova-3 is reliable and often faster than ElevenLabs, but it did not beat ElevenLabs on judged quality and sometimes returned empty text on some clips. Groq is still the fastest option by far and remains the right engine when low latency matters more than exact wording. Interfaze worked reliably, but it is too slow for the current app pipeline.
 
-Quality judging used the original WAV audio when possible: 45 files used audio judging, 2 fell back to text-reference judging, and 3 very short clips were skipped because one provider returned empty text. Saved `.txt` files were treated only as historical app transcripts, not ground truth.
+Quality judging used the original WAV audio when possible: 45 files used audio judging, 2 fell back to text-reference judging, and 3 clips were skipped because one provider returned empty text. Saved `.txt` files were treated only as historical app transcripts, not ground truth.
 
 Raw data is retained locally in `benchmarks/results/raw.json` for rejudging. It is not published because it contains recording-derived transcripts.
 
