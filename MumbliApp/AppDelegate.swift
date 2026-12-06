@@ -537,9 +537,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         case .maiStreaming:
             // History retries replay the saved PCM through a new session.
             let stream = makeMAISession()
-            for offset in stride(from: 0, to: audioData.count, by: 32_000) {
-                stream.append(audioData.subdata(in: offset..<min(offset + 32_000, audioData.count)))
-            }
+            stream.append(audioData)
             return try await stream.finish()
         case .fast:
             return try await groqSTTService.transcribe(audioData: audioData)
